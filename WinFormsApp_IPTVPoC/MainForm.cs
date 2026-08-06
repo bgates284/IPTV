@@ -1,423 +1,1173 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+
 using LibVLCSharp.Shared;
 using LibVLCSharp.WinForms;
+
 
 namespace WinFormsApp_IPTVPoC
 {
     public class MainForm : Form
     {
-        // UI controls
-        private Panel leftPanel;
-        private TreeView tvChannels;
-        private Button btnToggleList;
-        private Button btnUp;
-        private Button btnDown;
-        private Button btnSettings;
-        private Button btnFullscreen;
+        #region UI Controls
+
+        private Panel overlayPanel;
+        private Panel sidePanel;
+
+        private TextBox txtSearch;
+        private ListBox lstCategories;
+        private ListView lstChannels;
+
         private VideoView videoView;
-        private PictureBox picPoster;
-        private TextBox txtOverview;
+
         private Label lblNowPlaying;
 
-        // VLC
+        private Button btnSettings;
+        private Button btnFullscreen;
+        private Button btnClose;
+
+        private bool keepOverlayOpen = false;
+
+        private System.Windows.Forms.Timer overlayTimer;
+
+        #endregion
+
+
+        #region VLC
+
         private LibVLC _libVLC;
         private MediaPlayer _mediaPlayer;
 
-        // Settings
+        #endregion
+
+
+        #region Data
+
+        private List<ChannelItem> allChannels = new();
+
         private AppSettings _appSettings;
+
+        private bool overlayVisible = true;
+
+        #endregion
+
+
+        #region Dragging
+
+        private bool dragging;
+        private Point dragOffset;
+
+        #endregion
+
 
         public MainForm()
         {
-            Text = "IPTV PoC - WinForms";
-            MinimumSize = new Size(900, 600);
-            KeyPreview = true;
-            BackColor = Color.Black;
-            ForeColor = Color.White;
+            Text = "IPTV Player";
 
-            // Enable form-wide key handling
+            FormBorderStyle = FormBorderStyle.None;
+            WindowState = FormWindowState.Normal;
+
+            MinimumSize = new Size(1100, 650);
+
+            StartPosition = FormStartPosition.CenterScreen;
+
+            BackColor = Color.FromArgb(18, 18, 18);
+
             KeyPreview = true;
+
+
             KeyDown += MainForm_KeyDown;
+
+            MouseClick += MainForm_MouseClick;
+
+
 
             BuildUI();
 
-            // Initialize VLC
+
+
+            //
+            // VLC initialization
+            //
+
             Core.Initialize();
+
             _libVLC = new LibVLC();
+
             _mediaPlayer = new MediaPlayer(_libVLC);
+
             videoView.MediaPlayer = _mediaPlayer;
 
-            // Load settings
+
             LoadAppSettings();
 
-            // Load last playlist if available
-            if (_appSettings.Playlists.Count > 0)
-            {
-                int last = _appSettings.LastSelectedIndex;
-                if (last >= 0 && last < _appSettings.Playlists.Count)
-                {
-                    _ = LoadPlaylistAndPopulateAsync(_appSettings.Playlists[last]);
-                }
-            }
 
-            // Handle ESC for fullscreen exit
-            KeyDown += MainForm_KeyDown;
+            overlayTimer = new System.Windows.Forms.Timer
+            {
+                Interval = 3500
+            };
+
+
+            overlayTimer.Tick += (s, e) =>
+            {
+                if (!keepOverlayOpen)
+                {
+                    HideOverlay();
+                }
+            };
+
+
+            ShowOverlay();
         }
+
 
         private void BuildUI()
         {
 
-            // Create top toolbar
-            var topPanel = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                Height = 40,
-                FlowDirection = FlowDirection.LeftToRight,
-                Padding = new Padding(5),
-                BackColor = Color.FromArgb(40, 40, 40)
-            };
-            Controls.Add(topPanel);
+            SuspendLayout();
 
-            var btnFullscreenTop = new Button
-            {
-                Text = "Fullscreen",
-                Width = 90
-            };
-            btnFullscreenTop.Click += BtnFullscreen_Click;
-            topPanel.Controls.Add(btnFullscreenTop);
+            //
+            // VIDEO BACKGROUND
+            //
 
-            // Always-visible toggle list button
-            var btnToggleListTop = new Button
-            {
-                Text = "Toggle List",
-                Width = 90
-            };
-            btnToggleListTop.Click += BtnToggleList_Click;
-            topPanel.Controls.Add(btnToggleListTop);
-
-            // Always-visible settings button
-            var btnSettingsTop = new Button
-            {
-                Text = "Settings",
-                Width = 90
-            };
-            btnSettingsTop.Click += BtnSettings_Click;
-            topPanel.Controls.Add(btnSettingsTop);
-
-            //END OF TOP PANEL
-            // Left panel
-            leftPanel = new Panel
-            {
-                Dock = DockStyle.Left,
-                Width = 250,
-                BackColor = Color.FromArgb(30, 30, 30)
-            };
-            Controls.Add(leftPanel);
-
-            // Channel list
-            tvChannels = new TreeView
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.Black,
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9),
-                BorderStyle = BorderStyle.None,
-                HideSelection = false
-            };
-            tvChannels.AfterSelect += TvChannels_AfterSelect;
-            leftPanel.Controls.Add(tvChannels);
-
-
-            // Buttons under list
-            var buttonsPanel = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                Height = 40,
-                FlowDirection = FlowDirection.LeftToRight,
-                Padding = new Padding(5),
-                BackColor = Color.FromArgb(20, 20, 20)
-            };
-            leftPanel.Controls.Add(buttonsPanel);
-
-            btnToggleList = MakeButton("Toggle List", BtnToggleList_Click);
-            buttonsPanel.Controls.Add(btnToggleList);
-
-            btnUp = MakeButton("Up", BtnUp_Click);
-            buttonsPanel.Controls.Add(btnUp);
-
-            btnDown = MakeButton("Down", BtnDown_Click);
-            buttonsPanel.Controls.Add(btnDown);
-
-            btnSettings = MakeButton("Settings", BtnSettings_Click);
-            buttonsPanel.Controls.Add(btnSettings);
-
-            btnFullscreen = MakeButton("Fullscreen", BtnFullscreen_Click);
-            buttonsPanel.Controls.Add(btnFullscreen);
-
-            // Video view
             videoView = new VideoView
             {
                 Dock = DockStyle.Fill,
+
                 BackColor = Color.Black
             };
+
+            videoView.MouseClick += MainForm_MouseClick;
+
             Controls.Add(videoView);
 
-            // Poster
-            picPoster = new PictureBox
-            {
-                Dock = DockStyle.Bottom,
-                Height = 120,
-                SizeMode = PictureBoxSizeMode.Zoom,
-                BorderStyle = BorderStyle.FixedSingle,
-                Visible = false
-            };
-            Controls.Add(picPoster);
+            //
+            // TOP OVERLAY BAR
+            //
 
-            // Overview text
-            txtOverview = new TextBox
-            {
-                Dock = DockStyle.Bottom,
-                Height = 100,
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.Black,
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9),
-                Visible = false
-            };
-            Controls.Add(txtOverview);
-
-            // Now playing label
-            lblNowPlaying = new Label
+            overlayPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 25,
-                TextAlign = ContentAlignment.MiddleCenter,
-                ForeColor = Color.White,
-                BackColor = Color.FromArgb(50, 50, 50),
-                Font = new Font("Segoe UI", 10, FontStyle.Bold),
-                Text = "Now Playing: None"
+
+                Height = 55,
+
+                BackColor = Color.FromArgb(220, 25, 25, 25)
             };
+
+
+            overlayPanel.MouseDown += OverlayPanel_MouseDown;
+            overlayPanel.MouseMove += OverlayPanel_MouseMove;
+            overlayPanel.MouseUp += OverlayPanel_MouseUp;
+
+
+            Controls.Add(overlayPanel);
+
+            //
+            // APP TITLE
+            //
+
+            var title = new Label
+            {
+                Text = "IPTV Player",
+
+                ForeColor = Color.White,
+
+                Font = new Font("Segoe UI",16,FontStyle.Bold),
+
+                AutoSize = true,
+
+                Location = new Point(20, 15)
+            };
+
+
+            overlayPanel.Controls.Add(title);
+
+
+
+            //
+            // SEARCH BOX
+            //
+
+            txtSearch = new TextBox
+            {
+                Width = 280,
+
+                Height = 32,
+
+                Location = new Point(220, 12),
+
+                Font = new Font("Segoe UI",11),
+
+                BackColor = Color.FromArgb(45, 45, 45),
+
+                ForeColor = Color.White,
+
+                BorderStyle = BorderStyle.FixedSingle,
+
+                PlaceholderText = "Search channels..."
+            };
+
+
+            txtSearch.TextChanged += TxtSearch_TextChanged;
+
+
+            overlayPanel.Controls.Add(txtSearch);
+
+            txtSearch.Enter += Navigation_Enter;
+            txtSearch.Leave += Navigation_Leave;
+            txtSearch.MouseEnter += Navigation_MouseEnter;
+            txtSearch.MouseLeave += Navigation_MouseLeave;
+
+            //
+            // BUTTONS
+            //
+
+            btnSettings = CreateButton("⚙", BtnSettings_Click);
+
+            btnSettings.Location = new Point(720, 12);
+
+            btnFullscreen = CreateButton("⛶", BtnFullscreen_Click);
+
+            btnFullscreen.Location = new Point(770, 12);
+
+            btnClose = CreateButton("X",BtnClose_Click);
+
+            btnClose.Location = new Point(820, 12);
+
+
+
+            overlayPanel.Controls.Add(btnSettings);
+            overlayPanel.Controls.Add(btnFullscreen);
+            overlayPanel.Controls.Add(btnClose);
+
+
+
+
+
+            //
+            // LEFT NAVIGATION PANEL
+            //
+
+            sidePanel = new Panel
+            {
+                Width = 300,
+
+                Dock = DockStyle.Left,
+
+                BackColor = Color.FromArgb(30, 30, 30)
+            };
+
+
+            Controls.Add(sidePanel);
+
+
+
+            //
+            // CATEGORY LIST
+            //
+
+            lstCategories = new ListBox
+            {
+                Dock = DockStyle.Top,
+
+                Height = 180,
+
+                BackColor = Color.FromArgb(30, 30, 30),
+
+                ForeColor = Color.White,
+
+                BorderStyle = BorderStyle.None,
+
+                Font = new Font("Segoe UI",11)
+            };
+
+
+            lstCategories.SelectedIndexChanged +=
+                LstCategories_SelectedIndexChanged;
+
+
+            sidePanel.Controls.Add(lstCategories);
+
+            lstCategories.Enter += Navigation_Enter;
+            lstCategories.Leave += Navigation_Leave;
+            lstCategories.MouseEnter += Navigation_MouseEnter;
+            lstCategories.MouseLeave += Navigation_MouseLeave;
+
+            //
+            // CHANNEL LIST
+            //
+
+            lstChannels = new ListView
+            {
+                Dock = DockStyle.Fill,
+
+                View = View.List,
+
+                BackColor = Color.FromArgb(20, 20, 20),
+
+                ForeColor = Color.White,
+
+                BorderStyle = BorderStyle.None,
+
+                Font = new Font("Segoe UI", 11),
+
+                FullRowSelect = true,
+
+                Padding = new Padding(0, 10, 0, 0)
+            };
+
+            lstChannels.DoubleClick +=
+                LstChannels_DoubleClick;
+
+            var channelPanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(0,15,0,0),
+                BackColor = Color.FromArgb(20, 20, 20)
+            };
+
+            channelPanel.Controls.Add(lstChannels);
+
+            sidePanel.Controls.Add(channelPanel);
+
+            lstChannels.Enter += Navigation_Enter;
+            lstChannels.Leave += Navigation_Leave;
+            lstChannels.MouseEnter += Navigation_MouseEnter;
+            lstChannels.MouseLeave += Navigation_MouseLeave;
+
+            //
+            // NOW PLAYING
+            //
+
+            lblNowPlaying = new Label
+            {
+                Dock = DockStyle.Bottom,
+
+                Height = 35,
+
+                Text = "Now Playing: None",
+
+                TextAlign = ContentAlignment.MiddleCenter,
+
+                ForeColor = Color.White,
+
+                BackColor = Color.FromArgb(40, 40, 40),
+
+                Font = new Font("Segoe UI",10,FontStyle.Bold)
+            };
+
+
             Controls.Add(lblNowPlaying);
+
+            lblNowPlaying.BringToFront();
+
+            overlayPanel.BringToFront();
+
+            sidePanel.BringToFront();
+
+            ResumeLayout();
         }
 
-        private void TvChannels_AfterSelect(object sender, TreeViewEventArgs e)
+        private string GetRootCategory(string group)
         {
-            if (e.Node?.Tag is string url)
+            if (string.IsNullOrWhiteSpace(group))
+                return "Other";
+
+            char[] separators = {';',':','|','/','>'};
+
+            var root = group.Split(separators,StringSplitOptions.RemoveEmptyEntries).First().Trim();
+
+            return root.ToUpperInvariant() switch
             {
-                PlayUrl(url);
-                lblNowPlaying.Text = "Now Playing: " + e.Node.Text;
+                "SPORTS" => "Sports",
+                "NEWS" => "News",
+                "MOVIES" => "Movies",
+                "KIDS" => "Kids",
+                _ =>
+                    char.ToUpper(root[0]) + root.Substring(1).ToLower()
+            };
+        }
+
+        #region Channel Data Model
+
+        public class ChannelItem
+        {
+            public string Name { get; set; }
+
+            public string Group { get; set; }
+
+            public string Url { get; set; }
+
+
+            public override string ToString()
+            {
+                return Name;
             }
         }
 
+        #endregion
 
-        private Button MakeButton(string text, EventHandler onClick)
-        {
-            var btn = new Button
-            {
-                Text = text,
-                Width = 80,
-                Height = 30,
-                BackColor = Color.FromArgb(60, 60, 60),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat
-            };
-            btn.FlatAppearance.BorderSize = 0;
-            btn.Click += onClick;
-            return btn;
-        }
+
+        #region Channel Loading
+
 
         private async Task LoadPlaylistAndPopulateAsync(string playlistUrl)
         {
             try
             {
                 using var http = new HttpClient();
+
                 var data = await http.GetStringAsync(playlistUrl);
 
-                // Clear old nodes
-                tvChannels.BeginInvoke(new Action(() => tvChannels.Nodes.Clear()));
+                allChannels.Clear();
 
-                var lines = data.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+                var lines =
+                    data.Split(
+                        new[] { '\r', '\n' },
+                        StringSplitOptions.RemoveEmptyEntries);
 
                 for (int i = 0; i < lines.Length; i++)
                 {
-                    var line = lines[i].Trim();
-                    if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
+
+                    string line =
+                        lines[i].Trim();
+
+                    if (!line.StartsWith("#EXTINF:",
+                        StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string group = "Other";
+
+                    var groupMatch =
+                        Regex.Match(
+                            line,
+                            @"group-title\s*=\s*""([^""]+)""",
+                            RegexOptions.IgnoreCase);
+
+                    if (groupMatch.Success)
                     {
-                        string currentGroup = "Other";
+                        group =
+                            GetRootCategory(
+                                groupMatch.Groups[1]
+                                .Value);
+                    }
 
-                        // Extract group-title
-                        var groupMatch = Regex.Match(line, @"group-title\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
-                        if (groupMatch.Success)
-                            currentGroup = groupMatch.Groups[1].Value.Trim();
+                    string name =
+                        "Unknown Channel";
 
-                        // Extract channel label (after last comma)
-                        string label = line.Contains(",") ? line.Substring(line.LastIndexOf(',') + 1).Trim() : "Unknown";
+                    if (line.Contains(","))
+                    {
+                        name =
+                            line.Substring(
+                                line.LastIndexOf(',') + 1)
+                            .Trim();
+                    }
 
-                        // Next line should be the URL
-                        if (i + 1 < lines.Length)
+
+
+                    if (i + 1 < lines.Length)
+                    {
+
+                        string url =
+                            lines[i + 1].Trim();
+
+
+
+                        if (url.StartsWith("http",
+                            StringComparison.OrdinalIgnoreCase))
                         {
-                            string url = lines[i + 1].Trim();
-                            if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-                            {
-                                tvChannels.BeginInvoke(new Action(() =>
+
+                            allChannels.Add(
+                                new ChannelItem
                                 {
-                                    // Ensure group node exists
-                                    TreeNode groupNode = tvChannels.Nodes.Cast<TreeNode>()
-                                        .FirstOrDefault(n => n.Text == currentGroup);
+                                    Name = name,
 
-                                    if (groupNode == null)
-                                    {
-                                        groupNode = new TreeNode(currentGroup);
-                                        tvChannels.Nodes.Add(groupNode);
-                                    }
+                                    Group = group,
 
-                                    // Add channel under group
-                                    var channelNode = new TreeNode(label) { Tag = url };
-                                    groupNode.Nodes.Add(channelNode);
-                                }));
-                            }
+                                    Url = url
+                                });
                         }
                     }
                 }
 
+                BeginInvoke(new Action(() =>
+                {
+                    PopulateCategories();
+
+                    PopulateChannels(allChannels);
+                }));
+
+
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Failed to load playlist: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+
+                MessageBox.Show(
+                    $"Failed loading playlist:\n\n{ex.Message}",
+                    "Playlist Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+
             }
         }
 
-        private void PlayUrl(string url)
+        #endregion
+
+        #region Category / Channel Population
+
+        private void PopulateCategories()
         {
-            if (_mediaPlayer.IsPlaying)
-                _mediaPlayer.Stop();
 
-            var media = new Media(_libVLC, url, FromType.FromLocation);
-            _mediaPlayer.Play(media);
-        }
+            lstCategories.Items.Clear();
 
-        private void BtnToggleList_Click(object sender, EventArgs e)
-        {
-            leftPanel.Visible = !leftPanel.Visible;
-        }
 
-        private void BtnUp_Click(object sender, EventArgs e)
-        {
-            if (tvChannels.SelectedNode == null) return;
+            var groups =
+                allChannels
+                .Select(x => x.Group)
+                .Distinct()
+                .OrderBy(x => x);
 
-            TreeNode current = tvChannels.SelectedNode;
 
-            // If it's a child node, move to the previous sibling or wrap up
-            if (current.Parent != null)
+
+            foreach (var group in groups)
             {
-                int index = current.Index;
-                if (index > 0)
-                {
-                    tvChannels.SelectedNode = current.Parent.Nodes[index - 1];
-                    tvChannels.SelectedNode.EnsureVisible();
-                }
-                else if (current.Parent.PrevNode != null) // go to previous group’s last channel
-                {
-                    TreeNode prevGroup = current.Parent.PrevNode;
-                    if (prevGroup.Nodes.Count > 0)
+                lstCategories.Items.Add(group);
+            }
+
+
+            lstCategories.Items.Insert(
+                0,
+                "All Channels");
+
+
+        }
+
+
+        private void PopulateChannels(
+            IEnumerable<ChannelItem> channels)
+        {
+
+            lstChannels.BeginUpdate();
+
+            lstChannels.Items.Clear();
+
+            foreach (var channel in channels)
+            {
+
+                var item =
+                    new ListViewItem(channel.Name)
                     {
-                        tvChannels.SelectedNode = prevGroup.Nodes[prevGroup.Nodes.Count - 1];
-                        tvChannels.SelectedNode.EnsureVisible();
-                    }
-                }
+                        Tag = channel
+                    };
+
+
+                lstChannels.Items.Add(item);
+
             }
+
+            lstChannels.EndUpdate();
+
         }
 
-        private void BtnDown_Click(object sender, EventArgs e)
+        #endregion
+
+
+        #region Search
+
+
+
+        private void TxtSearch_TextChanged(
+            object sender,
+            EventArgs e)
         {
-            if (tvChannels.SelectedNode == null) return;
+            keepOverlayOpen = true;
 
-            TreeNode current = tvChannels.SelectedNode;
 
-            // If it's a child node, move to the next sibling or wrap down
-            if (current.Parent != null)
+            string search =
+                NormalizeSearch(txtSearch.Text);
+
+
+
+            IEnumerable<ChannelItem> results;
+
+
+
+            if (string.IsNullOrWhiteSpace(search))
             {
-                int index = current.Index;
-                if (index < current.Parent.Nodes.Count - 1)
-                {
-                    tvChannels.SelectedNode = current.Parent.Nodes[index + 1];
-                    tvChannels.SelectedNode.EnsureVisible();
-                }
-                else if (current.Parent.NextNode != null) // go to next group’s first channel
-                {
-                    TreeNode nextGroup = current.Parent.NextNode;
-                    if (nextGroup.Nodes.Count > 0)
-                    {
-                        tvChannels.SelectedNode = nextGroup.Nodes[0];
-                        tvChannels.SelectedNode.EnsureVisible();
-                    }
-                }
-            }
-        }
-
-        private void BtnSettings_Click(object sender, EventArgs e)
-        {
-            using var settingsForm = new SettingsForm(_appSettings);
-            if (settingsForm.ShowDialog() == DialogResult.OK)
-            {
-                _appSettings = settingsForm.UpdatedSettings;
-            }
-        }
-
-        private void BtnFullscreen_Click(object sender, EventArgs e)
-        {
-            ToggleFullscreen();
-        }
-
-        private void MainForm_KeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Escape && FormBorderStyle == FormBorderStyle.None)
-            {
-                ToggleFullscreen();
-            }
-        }
-
-        private void ToggleFullscreen()
-        {
-            if (FormBorderStyle == FormBorderStyle.None)
-            {
-                FormBorderStyle = FormBorderStyle.Sizable;
-                WindowState = FormWindowState.Normal;
-                btnFullscreen.Text = "Fullscreen";
-                leftPanel.Visible = true;
+                results = allChannels;
             }
             else
             {
-                FormBorderStyle = FormBorderStyle.None;
-                WindowState = FormWindowState.Maximized;
-                btnFullscreen.Text = "Windowed";
-                leftPanel.Visible = false;
+                results =
+                    allChannels.Where(c =>
+                        NormalizeSearch(c.Name)
+                        .Contains(search));
+            }
+
+
+
+            PopulateChannels(results);
+        }
+
+        private string NormalizeSearch(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input))
+                return string.Empty;
+
+
+            return Regex.Replace(
+                    input.ToLowerInvariant(),
+                    @"[^a-z0-9]",
+                    "");
+        }
+
+        #endregion
+
+        #region Category Selection
+
+        private void LstCategories_SelectedIndexChanged(
+            object sender,
+            EventArgs e)
+        {
+
+            if (lstCategories.SelectedItem == null)
+                return;
+
+
+
+            string category =
+                lstCategories.SelectedItem.ToString();
+
+
+
+            if (category == "All Channels")
+            {
+
+                PopulateChannels(allChannels);
+
+                return;
+
+            }
+
+            var filtered =
+                allChannels
+                .Where(c =>
+                    c.Group.Equals(
+                        category,
+                        StringComparison.OrdinalIgnoreCase));
+
+            PopulateChannels(filtered);
+
+        }
+
+        private void Navigation_Enter(object sender, EventArgs e)
+        {
+            keepOverlayOpen = true;
+            ShowOverlay();
+        }
+
+
+        private void Navigation_Leave(object sender, EventArgs e)
+        {
+            keepOverlayOpen = false;
+
+            RestartOverlayTimer();
+        }
+
+
+        private void Navigation_MouseEnter(object sender, EventArgs e)
+        {
+            keepOverlayOpen = true;
+            ShowOverlay();
+        }
+
+
+        private void Navigation_MouseLeave(object sender, EventArgs e)
+        {
+            keepOverlayOpen = false;
+
+            RestartOverlayTimer();
+        }
+
+        #endregion
+
+        #region Channel Selection
+
+        private void LstChannels_DoubleClick(
+            object sender,
+            EventArgs e)
+        {
+
+            if (lstChannels.SelectedItems.Count == 0)
+                return;
+
+            var item =
+                lstChannels.SelectedItems[0];
+
+            if (item.Tag is ChannelItem channel)
+            {
+
+                PlayChannel(channel);
+
+
+            }
+
+        }
+
+
+        private void PlayChannel(
+            ChannelItem channel)
+        {
+
+            if (_mediaPlayer.IsPlaying)
+            {
+                _mediaPlayer.Stop();
+            }
+
+
+            using var media =
+                new Media(
+                    _libVLC,
+                    channel.Url,
+                    FromType.FromLocation);
+
+            _mediaPlayer.Play(media);
+
+            lblNowPlaying.Text =
+                $"Now Playing: {channel.Name}";
+
+        }
+
+        #endregion
+
+
+        private Button CreateButton(
+            string text,
+            EventHandler handler)
+        {
+
+            var button = new Button
+            {
+                Text = text,
+
+                Width = 40,
+
+                Height = 32,
+
+                FlatStyle = FlatStyle.Flat,
+
+                BackColor =
+                    Color.FromArgb(55, 55, 55),
+
+                ForeColor =
+                    Color.White,
+
+                Font =
+                    new Font(
+                        "Segoe UI",
+                        12)
+            };
+
+
+            button.FlatAppearance.BorderSize = 0;
+
+
+            button.Click += handler;
+
+
+            return button;
+        }
+
+
+        #region Overlay Controls
+
+
+        private void MainForm_MouseClick(
+            object sender,
+            MouseEventArgs e)
+        {
+            ToggleOverlay();
+        }
+
+
+        private void MainForm_KeyDown(
+            object sender,
+            KeyEventArgs e)
+        {
+
+            switch (e.KeyCode)
+            {
+
+                case Keys.Space:
+
+                    ToggleOverlay();
+
+                    e.Handled = true;
+
+                    break;
+
+
+
+                case Keys.F:
+
+                    ToggleFullscreen();
+
+                    break;
+
+
+
+                case Keys.Escape:
+
+                    if (WindowState == FormWindowState.Maximized)
+                    {
+                        ToggleFullscreen();
+                    }
+
+                    break;
+
+
+
+                case Keys.Up:
+
+                    MoveChannelSelection(-1);
+
+                    break;
+
+
+
+                case Keys.Down:
+
+                    MoveChannelSelection(1);
+
+                    break;
+
+
+
+                case Keys.Enter:
+
+                    PlaySelectedChannel();
+
+                    break;
+
+
+
+                case Keys.Back:
+
+                    txtSearch.Clear();
+
+                    break;
+            }
+
+        }
+
+
+        private void ToggleOverlay()
+        {
+
+            if (overlayVisible)
+                HideOverlay();
+
+            else
+                ShowOverlay();
+
+        }
+
+
+
+        private void ShowOverlay()
+        {
+            overlayVisible = true;
+
+            overlayPanel.Visible = true;
+
+            sidePanel.Visible = true;
+
+
+            RestartOverlayTimer();
+        }
+
+        private void RestartOverlayTimer()
+        {
+            overlayTimer.Stop();
+
+            if (!keepOverlayOpen)
+            {
+                overlayTimer.Start();
             }
         }
 
+        private void HideOverlay()
+        {
+
+            overlayVisible = false;
+
+            overlayPanel.Visible = false;
+
+            sidePanel.Visible = false;
+
+            overlayTimer.Stop();
+
+        }
+
+        #endregion
+
+        #region Keyboard Navigation
+
+
+        private void MoveChannelSelection(
+            int direction)
+        {
+
+            if (lstChannels.Items.Count == 0)
+                return;
+
+            int index =
+                lstChannels.SelectedIndices.Count > 0
+                ?
+                lstChannels.SelectedIndices[0]
+                :
+                0;
+
+            index += direction;
+
+            if (index < 0)
+                index = 0;
+
+            if (index >= lstChannels.Items.Count)
+                index =
+                    lstChannels.Items.Count - 1;
+
+
+
+            lstChannels.Items[index]
+                .Selected = true;
+
+
+
+            lstChannels.Select();
+
+
+
+        }
+
+        private void PlaySelectedChannel()
+        {
+
+            if (lstChannels.SelectedItems.Count == 0)
+                return;
+
+
+
+            if (lstChannels.SelectedItems[0]
+                .Tag is ChannelItem channel)
+            {
+
+                PlayChannel(channel);
+
+            }
+
+        }
+
+        #endregion
+
+        #region Fullscreen
+
+
+        private bool fullscreen;
+
+
+
+        private void ToggleFullscreen()
+        {
+
+            if (!fullscreen)
+            {
+
+                fullscreen = true;
+
+                FormBorderStyle =
+                    FormBorderStyle.None;
+
+                WindowState =
+                    FormWindowState.Maximized;
+
+                btnFullscreen.Text = "❐";
+
+            }
+            else
+            {
+
+                fullscreen = false;
+
+
+                FormBorderStyle =
+                    FormBorderStyle.None;
+
+
+                WindowState =
+                    FormWindowState.Normal;
+
+
+                btnFullscreen.Text = "⛶";
+
+            }
+
+        }
+
+
+        private void BtnFullscreen_Click(
+            object sender,
+            EventArgs e)
+        {
+
+            ToggleFullscreen();
+
+        }
+
+        #endregion
+
+
+        #region Window Dragging
+
+        private void OverlayPanel_MouseDown(
+            object sender,
+            MouseEventArgs e)
+        {
+
+            if (e.Button == MouseButtons.Left)
+            {
+
+                dragging = true;
+
+                dragOffset = e.Location;
+
+            }
+
+        }
+
+        private void OverlayPanel_MouseMove(
+            object sender,
+            MouseEventArgs e)
+        {
+
+            if (!dragging)
+                return;
+
+
+
+            Point current =
+                PointToScreen(e.Location);
+
+
+
+            Location =
+                new Point(
+                    current.X - dragOffset.X,
+                    current.Y - dragOffset.Y);
+
+        }
+
+        private void OverlayPanel_MouseUp(
+            object sender,
+            MouseEventArgs e)
+        {
+
+            dragging = false;
+
+        }
+
+
+        #endregion
+
+
+        #region Buttons
+
+
+        private void BtnClose_Click(
+            object sender,
+            EventArgs e)
+        {
+
+            Close();
+
+        }
+
+        private void BtnSettings_Click(
+            object sender,
+            EventArgs e)
+        {
+
+            using (var settings =
+                new SettingsForm(_appSettings))
+            {
+
+                if (settings.ShowDialog()
+                    == DialogResult.OK)
+                {
+
+                    _appSettings =
+                        settings.UpdatedSettings;
+
+                }
+
+            }
+
+        }
+
+        #endregion
+
+
+        #region Application Settings
+
+
+
         private void LoadAppSettings()
         {
-            _appSettings = new AppSettings
+
+            _appSettings =
+                new AppSettings
+                {
+
+                    Playlists =
+                    new List<string>
+                    {
+                "https://iptv-org.github.io/iptv/index.m3u"
+                    },
+
+
+                    LastSelectedIndex = 0
+
+                };
+
+
+
+            if (_appSettings.Playlists.Count > 0)
             {
-                Playlists = new List<string>
-        {
-            "https://iptv-org.github.io/iptv/index.m3u"
-        },
-                LastSelectedIndex = 0
-            };
+
+                _ = LoadPlaylistAndPopulateAsync(
+                    _appSettings.Playlists[0]);
+
+            }
+
         }
+
+        #endregion
+
     }
+
 
     public class AppSettings
     {
-        public List<string> Playlists { get; set; } = new List<string>();
-        public int LastSelectedIndex { get; set; } = -1;
+        public List<string> Playlists { get; set; }
+            = new List<string>();
+
+        public int LastSelectedIndex { get; set; }
+            = -1;
     }
 }
