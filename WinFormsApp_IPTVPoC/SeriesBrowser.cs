@@ -164,7 +164,7 @@ internal sealed class SeriesBrowser : BufferedPanel
         table.VirtualMode = true; table.ReadOnly = true; table.AllowUserToAddRows = table.AllowUserToDeleteRows = table.AllowUserToResizeRows = false;
         table.RowHeadersVisible = false; table.MultiSelect = false; table.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         table.BackgroundColor = Theme.Background; table.BorderStyle = BorderStyle.None; table.GridColor = Theme.Surface;
-        table.EnableHeadersVisualStyles = false; table.ColumnHeadersHeight = 40; table.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+        table.EnableHeadersVisualStyles = false; table.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
         table.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Surface, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 10, FontStyle.Bold) };
         table.DefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Background, ForeColor = Color.White, SelectionBackColor = Color.FromArgb(28, 54, 67), SelectionForeColor = Theme.Accent, Font = new Font("Segoe UI", 10), WrapMode = DataGridViewTriState.True, Padding = new Padding(8) };
         table.RowTemplate.Height = 104; table.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;

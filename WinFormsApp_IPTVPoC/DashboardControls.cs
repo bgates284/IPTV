@@ -32,8 +32,9 @@ internal sealed class MetadataTable : DataGridView
         AllowUserToAddRows = AllowUserToDeleteRows = AllowUserToResizeRows = false;
         RowHeadersVisible = false; AutoGenerateColumns = false;
         BackgroundColor = Theme.Background; BorderStyle = BorderStyle.None;
-        EnableHeadersVisualStyles = false; ColumnHeadersHeight = 36;
-        ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+        // Header height follows the (DPI-scaled) font; a fixed height clipped "Information" / "Details" at 150%.
+        EnableHeadersVisualStyles = false;
+        ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
         ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Surface, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 10, FontStyle.Bold) };
         DefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Background, ForeColor = Color.White, SelectionBackColor = Color.FromArgb(28,54,67), SelectionForeColor = Color.White, WrapMode = DataGridViewTriState.True, Padding = new Padding(10), Font = new Font("Segoe UI", 10) };
         AlternatingRowsDefaultCellStyle.BackColor = Theme.Surface;
@@ -240,16 +241,18 @@ internal sealed class ChannelGrid : Control
     [System.ComponentModel.Browsable(false)]
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public string EmptyMessage { get => emptyMessage; set { emptyMessage = value; if (items.Count == 0) Invalidate(); } }
-    private const int TextBlock = 86; // title + subtitle area below the artwork
-    private int MinCardWidth => posterMode ? 190 : 250;
-    private int Columns => Math.Max(1, (ClientSize.Width-44) / MinCardWidth);
-    private int CardWidth => Math.Max(1, (ClientSize.Width-44) / Columns);
-    private int ArtHeight => Math.Max(60, posterMode ? (int)((CardWidth-28)*1.5) : (int)((CardWidth-28)*9/16.0));
+    // Layout constants are 96-DPI units scaled to the monitor, matching the DPI-scaled fonts.
+    private int S(int value) => (int)Math.Round(value * DeviceDpi / 96f);
+    private int TextBlock => S(86); // title + subtitle area below the artwork
+    private int MinCardWidth => S(posterMode ? 190 : 250);
+    private int Columns => Math.Max(1, (ClientSize.Width-S(44)) / MinCardWidth);
+    private int CardWidth => Math.Max(1, (ClientSize.Width-S(44)) / Columns);
+    private int ArtHeight => Math.Max(S(60), posterMode ? (int)((CardWidth-S(28))*1.5) : (int)((CardWidth-S(28))*9/16.0));
     private int CardHeight => ArtHeight + TextBlock;
-    private int RowHeight => CardHeight + 16;
+    private int RowHeight => CardHeight + S(16);
     public void SetItems(IEnumerable<ChannelItem> source)
     { items = source.ToList(); selected = -1; hover = -1; scroll.SetValue(0); UpdateExtent(); }
-    private void UpdateExtent() { scroll.Configure(((items.Count+Columns-1)/Columns)*RowHeight+12, ClientSize.Height); Invalidate(); }
+    private void UpdateExtent() { scroll.Configure(((items.Count+Columns-1)/Columns)*RowHeight+S(12), ClientSize.Height); Invalidate(); }
     protected override void Dispose(bool disposing) { if (disposing) { animation.Dispose(); artwork.Dispose(); } base.Dispose(disposing); }
     protected override void OnMouseWheel(MouseEventArgs e)
     {
@@ -267,8 +270,8 @@ internal sealed class ChannelGrid : Control
     }
     private int Hit(Point p)
     {
-        int x = p.X-12; int y = p.Y+scroll.Value-6;
-        if (p.X >= ClientSize.Width-20 || x < 0 || y < 0 || x / CardWidth >= Columns) return -1;
+        int x = p.X-S(12); int y = p.Y+scroll.Value-S(6);
+        if (p.X >= ClientSize.Width-scroll.Width || x < 0 || y < 0 || x / CardWidth >= Columns) return -1;
         int i = y/RowHeight*Columns+x/CardWidth; return i < items.Count ? i : -1;
     }
     protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); int i = Hit(e.Location); if (hover != i) { hover = i; hoverExpansion = 0; if (i >= 0) animation.Start(); else animation.Stop(); Cursor = i >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); } }
@@ -309,10 +312,10 @@ internal sealed class ChannelGrid : Control
         using var artFont = new Font("Segoe UI", posterMode ? 36 : 28, FontStyle.Bold);
         for (int i = first; i < last; i++)
         {
-            var c = items[i]; var r = new Rectangle(12+i%columns*cardWidth, 6+i/columns*rowHeight-scroll.Value, cardWidth-12, cardHeight);
+            var c = items[i]; var r = new Rectangle(S(12)+i%columns*cardWidth, S(6)+i/columns*rowHeight-scroll.Value, cardWidth-S(12), cardHeight);
             if (i == hover) r.Inflate((int)hoverExpansion, (int)hoverExpansion);
             using var path = Theme.Round(r); using var bg = new SolidBrush(Theme.Surface); g.FillPath(bg, path);
-            var art = new Rectangle(r.X+8, r.Y+8, r.Width-16, artHeight);
+            var art = new Rectangle(r.X+S(8), r.Y+S(8), r.Width-S(16), artHeight);
             int hue = (int)((uint)StringComparer.Ordinal.GetHashCode(c.Group)%65);
             using var gradient = new LinearGradientBrush(art, Color.FromArgb(28, 48+hue, 70+hue), Color.FromArgb(25, 29, 47), 25f);
             using var artPath = Theme.Round(art, 9); g.FillPath(gradient, artPath);
@@ -329,18 +332,18 @@ internal sealed class ChannelGrid : Control
                 g.Restore(state);
             }
             string badge = c.Favorite ? "★" : c.Episodes.Count > 0 ? "SERIES" : c.Kind == "Live TV" ? "LIVE" : "VOD";
-            var badgeBox = new Rectangle(art.Right-70, art.Y+6, 64, 24);
+            var badgeBox = new Rectangle(art.Right-S(70), art.Y+S(6), S(64), S(24));
             using (var badgePath = Theme.Round(badgeBox, 7)) using (var badgeFill = new SolidBrush(Color.FromArgb(170, 15, 17, 26))) g.FillPath(badgeFill, badgePath);
             TextRenderer.DrawText(g, badge, c.Favorite ? titleFont : badgeFont, badgeBox, Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             if (c.Progress > 0)
             {
-                var track = new Rectangle(art.X+8, art.Bottom-12, art.Width-16, 5);
+                var track = new Rectangle(art.X+S(8), art.Bottom-S(12), art.Width-S(16), S(5));
                 using var trackPath = Theme.Round(track, 2.5f); using var trackFill = new SolidBrush(Color.FromArgb(200, 15, 17, 26)); g.FillPath(trackFill, trackPath);
-                var done = track with { Width = Math.Max(5, (int)(track.Width*Math.Clamp(c.Progress, 0, 1))) };
+                var done = track with { Width = Math.Max(S(5), (int)(track.Width*Math.Clamp(c.Progress, 0, 1))) };
                 using var donePath = Theme.Round(done, 2.5f); using var doneFill = new SolidBrush(Theme.Accent); g.FillPath(doneFill, donePath);
             }
-            TextRenderer.DrawText(g, c.CardTitle, titleFont, new Rectangle(r.X+12, art.Bottom+10, r.Width-24, 32), Color.White, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, c.CardSubtitle, subtitleFont, new Rectangle(r.X+12, art.Bottom+44, r.Width-24, 26), c.ResumeSummary.StartsWith("Resume") ? Theme.Accent : Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, c.CardTitle, titleFont, new Rectangle(r.X+S(12), art.Bottom+S(10), r.Width-S(24), S(32)), Color.White, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, c.CardSubtitle, subtitleFont, new Rectangle(r.X+S(12), art.Bottom+S(44), r.Width-S(24), S(26)), c.ResumeSummary.StartsWith("Resume") ? Theme.Accent : Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             if (i == hover || i == selected) { using var border = new Pen(Theme.Accent, 1.5f); g.DrawPath(border, path); }
         }
     }

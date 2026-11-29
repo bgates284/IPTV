@@ -69,6 +69,10 @@ public sealed class MainForm : Form
     private readonly List<Control> wideSidebarOnly = new();
     private readonly List<Control> compactPlayerHidden = new();
     private bool ShelvesVisible => view is "Movies" or "Series";
+    // Sizes set at runtime are in 96-DPI units and must be scaled; WinForms only auto-scales the initial layout.
+    // Before that initial scaling runs, values stay unscaled (the auto-scale will scale them).
+    private bool layoutScaled;
+    private int S(int value) => layoutScaled ? (int)Math.Round(value * DeviceDpi / 96f) : value;
     private int ResizeBorder => WindowState == FormWindowState.Normal && !immersive ? Math.Max(4, (int)Math.Round(6 * DeviceDpi / 96f)) : 0;
 
     public MainForm()
@@ -77,18 +81,24 @@ public sealed class MainForm : Form
         {
             if (iconStream != null) { using var appIcon = new Icon(iconStream); Icon = (Icon)appIcon.Clone(); }
         }
+        // Designer-style ordering: the scale mode is set while layout is suspended, so the resume below scales
+        // every child control to the monitor DPI. Set outside a suspended layout, only the form itself was
+        // scaled and controls kept 100% sizes while text drew at 150% (clipping labels such as "STREAM").
+        SuspendLayout();
+        AutoScaleDimensions = new SizeF(96,96); AutoScaleMode = AutoScaleMode.Dpi;
         Text = "STREAM / IPTV"; BackColor = Theme.Background; ForeColor = Color.White;
         Font = new Font("Segoe UI", 10); FormBorderStyle = FormBorderStyle.None;
         // Small minimum so the player can sit in a screen corner or be snapped to half the screen.
         Size = new Size(1380, 860); MinimumSize = new Size(480, 300); StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleDimensions = new SizeF(96,96); AutoScaleMode = AutoScaleMode.Dpi;
         DoubleBuffered = true; KeyPreview = true; ResizeRedraw = true;
         LoadSettingsFile();
         BuildLayout();
+        ResumeLayout(false); PerformLayout();
+        layoutScaled = true; UpdateShelfHeader(); ApplyResponsiveLayout();
         Core.Initialize(); vlc = new LibVLC(); player = new MediaPlayer(vlc); video.MediaPlayer = player;
         metadataClient.UseOmdb(omdbClient);
         seriesBrowser.Configure(metadataClient, watchHistory); movieBrowser.Configure(omdbClient, watchHistory);
-        // Window placement is applied after DPI auto-scaling (which runs before Load) so saved pixels are not rescaled.
+        // Window placement is applied after DPI scaling (done above) so saved pixel bounds are not rescaled.
         Load += (_, _) => RestoreWindowPlacement();
         FormClosing += (_, _) => { CaptureProgress(); SaveWindowPlacement(); SaveSettings(); };
         Resize += (_, _) => ApplyResponsiveLayout();
@@ -163,12 +173,12 @@ public sealed class MainForm : Form
         top.Controls.Add(profile); top.Controls.Add(status); top.Controls.Add(clock);
         top.Resize += (_, _) =>
         {
-            bool wide = top.Width >= 820;
+            bool wide = top.Width >= S(820);
             profile.Visible = clock.Visible = wide;
-            int left = top.Width < 600 ? 12 : 30;
-            searchBox.SetBounds(left, 20, Math.Clamp(top.Width-left-24, 160, 370), 44);
-            profile.Location = new Point(top.Width-190, 14); clock.SetBounds(top.Width-190, 42, 170, 24);
-            status.SetBounds(searchBox.Right+20, 25, Math.Max(0, top.Width-searchBox.Right-20-(wide ? 200 : 12)), 30);
+            int left = S(top.Width < S(600) ? 12 : 30);
+            searchBox.SetBounds(left, S(20), Math.Clamp(top.Width-left-S(24), S(160), S(370)), S(44));
+            profile.SetBounds(top.Width-S(190), S(14), S(170), S(25)); clock.SetBounds(top.Width-S(190), S(42), S(170), S(24));
+            status.SetBounds(searchBox.Right+S(20), S(25), Math.Max(0, top.Width-searchBox.Right-S(20)-S(wide ? 200 : 12)), S(30));
         };
         heading.SetBounds(12, 0, 330, 48); libraryHeader.Controls.Add(heading);
         subtitle.SetBounds(14, 49, 550, 30); libraryHeader.Controls.Add(subtitle);
@@ -182,9 +192,9 @@ public sealed class MainForm : Form
         }
         libraryHeader.Resize += (_, _) =>
         {
-            categories.Location = new Point(Math.Max(12, libraryHeader.Width-218), 18);
-            heading.Width = Math.Clamp(libraryHeader.Width-250, 120, 330);
-            subtitle.Visible = libraryHeader.Width >= 720; subtitle.Width = Math.Clamp(libraryHeader.Width-250, 0, 550);
+            categories.Location = new Point(Math.Max(S(12), libraryHeader.Width-categories.Width), S(18));
+            heading.Width = Math.Clamp(libraryHeader.Width-S(250), S(120), S(330));
+            subtitle.Visible = libraryHeader.Width >= S(720); subtitle.Width = Math.Clamp(libraryHeader.Width-S(250), 0, S(550));
         };
         categories.SetCategories(Array.Empty<string>());
         library.Controls.Add(grid); library.Controls.Add(libraryHeader); library.Controls.Add(seriesBrowser); library.Controls.Add(movieBrowser);
@@ -225,7 +235,7 @@ public sealed class MainForm : Form
     {
         bool shelves = ShelvesVisible;
         foreach (var pair in shelfButtons) { pair.Value.Visible = shelves; pair.Value.Active = pair.Key == shelf; }
-        libraryHeader.Height = shelves ? 140 : 100;
+        libraryHeader.Height = S(shelves ? 140 : 100);
         string noun = view == "Movies" ? "movies" : "shows";
         subtitle.Text = !shelves || shelf == ShelfAll ? "Discover your next favorite. Select a card to start watching."
             : shelf == ShelfRecent ? $"Pick up where you left off. Select a card to resume." : $"Your favorite {noun}. Right-click a card to remove it.";
@@ -468,12 +478,12 @@ public sealed class MainForm : Form
             SuspendLayout();
             int border = ResizeBorder;
             if (Padding.All != border) Padding = new Padding(border);
-            bool narrow = ClientSize.Width < 1000;
-            bool compactPlayer = playback.Visible && (ClientSize.Width < 1000 || ClientSize.Height < 640);
+            bool narrow = ClientSize.Width < S(1000);
+            bool compactPlayer = playback.Visible && (ClientSize.Width < S(1000) || ClientSize.Height < S(640));
             chrome.Visible = !immersive && !fullscreen;
             top.Visible = sidebar.Visible = !immersive && !fullscreen && !compactPlayer;
             // Narrow library: icon-only sidebar.
-            int sidebarWidth = narrow ? 72 : 220;
+            int sidebarWidth = S(narrow ? 72 : 220);
             if (sidebar.Width != sidebarWidth)
             {
                 sidebar.Width = sidebarWidth;
@@ -482,14 +492,14 @@ public sealed class MainForm : Form
                 {
                     var b = nav[NavNames[i]];
                     b.Text = narrow ? NavIcons[i] : NavIcons[i] + "    " + NavNames[i];
-                    b.SetBounds(narrow ? 12 : 16, (narrow ? 20 : 142) + i*58, narrow ? 48 : 188, 48);
+                    b.SetBounds(S(narrow ? 12 : 16), S((narrow ? 20 : 142) + i*58), S(narrow ? 48 : 188), S(48));
                 }
             }
-            library.Padding = new Padding(narrow ? 8 : 20);
-            playback.Padding = immersive ? Padding.Empty : new Padding(compactPlayer ? 4 : 24);
-            playerHeader.Height = compactPlayer ? 50 : 62;
+            library.Padding = new Padding(S(narrow ? 8 : 20));
+            playback.Padding = immersive ? Padding.Empty : new Padding(S(compactPlayer ? 4 : 24));
+            playerHeader.Height = S(compactPlayer ? 50 : 62);
             foreach (var c in compactPlayerHidden) c.Visible = !compactPlayer;
-            seek.Width = compactPlayer ? Math.Clamp(ClientSize.Width - 420, 120, 230) : 230;
+            seek.Width = compactPlayer ? Math.Clamp(ClientSize.Width - S(420), S(120), S(230)) : S(230);
             if (compactPlayer && guide.Visible) guide.Visible = false;
         }
         finally { ResumeLayout(true); applyingLayout = false; }
