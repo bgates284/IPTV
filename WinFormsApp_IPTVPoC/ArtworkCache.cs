@@ -5,7 +5,8 @@ internal sealed class ArtworkCache : IDisposable
 {
     private readonly int maxWidth;
     private readonly int maxHeight;
-    public ArtworkCache(int maxWidth = 320, int maxHeight = 180) { this.maxWidth = maxWidth; this.maxHeight = maxHeight; }
+    private readonly int capacity;
+    public ArtworkCache(int maxWidth = 320, int maxHeight = 180, int capacity = 256) { this.maxWidth = maxWidth; this.maxHeight = maxHeight; this.capacity = Math.Max(1, capacity); }
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(12) };
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<string, Bitmap> images = new(StringComparer.Ordinal);
@@ -69,7 +70,7 @@ internal sealed class ArtworkCache : IDisposable
         }
         else
         {
-            if (images.Count >= 256)
+            if (images.Count >= capacity)
             {
                 string oldest = recent.First!.Value; recent.RemoveFirst();
                 images[oldest].Dispose(); images.Remove(oldest);

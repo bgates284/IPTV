@@ -23,15 +23,21 @@ internal sealed class WatchHistory
         try { if (File.Exists(path)) entries = JsonSerializer.Deserialize<Dictionary<string, WatchProgress>>(File.ReadAllText(path)) ?? new(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
     }
-    public WatchProgress? Get(ChannelItem series) => entries.GetValueOrDefault(SeriesCatalog.Key(series));
+    internal static bool Tracks(ChannelItem item) => item.Kind is "Series" or "Movies";
+    // Movies are keyed by title (stable across playlist URL rotation); series by show, so one entry per show.
+    private static string Key(ChannelItem item) => item.Kind == "Movies" ? MovieCatalog.Key(item) : SeriesCatalog.Key(item);
+    // Lookup does not require Kind (only Save does), so callers holding an untyped show card still find its progress.
+    public WatchProgress? Get(ChannelItem item) => entries.GetValueOrDefault(Key(item));
     public bool Save(ChannelItem item, long position, long duration, bool ended = false)
     {
-        if (item.Kind != "Series" || (position < 0 && !ended)) return true;
-        entries[SeriesCatalog.Key(item)] = new WatchProgress
+        if (!Tracks(item) || (position < 0 && !ended)) return true;
+        // Movies count as finished once the credits are likely rolling; episodes only near the very end.
+        long remainingThreshold = item.Kind == "Movies" ? duration / 20 : Math.Min(30000, duration / 50);
+        entries[Key(item)] = new WatchProgress
         {
             Url = item.Url, EpisodeName = item.Name, Season = item.SeasonNumber, Episode = item.EpisodeNumber,
             PositionMs = Math.Max(0, ended ? duration : position), DurationMs = Math.Max(0, duration), UpdatedUtc = DateTime.UtcNow,
-            Completed = ended || (duration > 0 && position >= duration - Math.Min(30000, duration / 50))
+            Completed = ended || (duration > 0 && position >= duration - remainingThreshold)
         };
         try
         {
@@ -40,6 +46,14 @@ internal sealed class WatchHistory
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
+    // Returns what "resume" should play for a movie or series card, or null when there is nothing to resume.
+    internal static (ChannelItem? Item, long Position) ResumeTarget(ChannelItem card, WatchProgress? progress)
+    {
+        if (progress == null) return (null, 0);
+        if (card.Kind == "Movies") return progress.Completed || progress.PositionMs <= 0 ? (null, 0) : (card, progress.PositionMs);
+        return Resolve(card, progress);
+    }
+    internal static string FormatTime(long ms) => TimeSpan.FromMilliseconds(Math.Max(0, ms)) is var t && t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
     internal static (ChannelItem? Episode, long Position) Resolve(ChannelItem series, WatchProgress? progress)
     {
         if (progress == null) return (null, 0);

@@ -59,6 +59,17 @@ public sealed class MainForm : Form
     private int loadVersion;
     private bool resourcesDisposed;
     private readonly string settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "settings.json");
+    // Movies/Series shelves: All, Recently watched, Favorites.
+    private const string ShelfAll = "All", ShelfRecent = "Recently watched", ShelfFavorites = "Favorites";
+    private string shelf = ShelfAll;
+    private readonly Dictionary<string, ModernButton> shelfButtons = new();
+    private readonly Label subtitle = Label("", 10, Theme.Muted);
+    private static readonly string[] NavNames = { "Live TV", "Movies", "Series", "Kids", "Favorites", "Settings" };
+    private static readonly string[] NavIcons = { "◉", "▶", "▤", "☺", "★", "⚙" };
+    private readonly List<Control> wideSidebarOnly = new();
+    private readonly List<Control> compactPlayerHidden = new();
+    private bool ShelvesVisible => view is "Movies" or "Series";
+    private int ResizeBorder => WindowState == FormWindowState.Normal && !immersive ? Math.Max(4, (int)Math.Round(6 * DeviceDpi / 96f)) : 0;
 
     public MainForm()
     {
@@ -68,14 +79,19 @@ public sealed class MainForm : Form
         }
         Text = "STREAM / IPTV"; BackColor = Theme.Background; ForeColor = Color.White;
         Font = new Font("Segoe UI", 10); FormBorderStyle = FormBorderStyle.None;
-        Size = new Size(1380, 860); MinimumSize = new Size(1100, 700); StartPosition = FormStartPosition.CenterScreen;
+        // Small minimum so the player can sit in a screen corner or be snapped to half the screen.
+        Size = new Size(1380, 860); MinimumSize = new Size(480, 300); StartPosition = FormStartPosition.CenterScreen;
         AutoScaleDimensions = new SizeF(96,96); AutoScaleMode = AutoScaleMode.Dpi;
-        DoubleBuffered = true; KeyPreview = true;
+        DoubleBuffered = true; KeyPreview = true; ResizeRedraw = true;
+        LoadSettingsFile();
         BuildLayout();
         Core.Initialize(); vlc = new LibVLC(); player = new MediaPlayer(vlc); video.MediaPlayer = player;
         metadataClient.UseOmdb(omdbClient);
-        seriesBrowser.Configure(metadataClient, watchHistory); movieBrowser.Configure(omdbClient);
-        FormClosing += (_, _) => CaptureProgress();
+        seriesBrowser.Configure(metadataClient, watchHistory); movieBrowser.Configure(omdbClient, watchHistory);
+        // Window placement is applied after DPI auto-scaling (which runs before Load) so saved pixels are not rescaled.
+        Load += (_, _) => RestoreWindowPlacement();
+        FormClosing += (_, _) => { CaptureProgress(); SaveWindowPlacement(); SaveSettings(); };
+        Resize += (_, _) => ApplyResponsiveLayout();
         player.EnableKeyInput = false; player.EnableMouseInput = false;
         video.DoubleClick += (_, _) => ToggleImmersive();
         ticker.Tick += (_, _) => UpdatePlayback(); ticker.Start();
@@ -84,6 +100,7 @@ public sealed class MainForm : Form
         categories.SelectionChanged += ApplyFilters;
         seriesBrowser.BackRequested += CloseDetailsViews;
         movieBrowser.BackRequested += CloseDetailsViews; movieBrowser.PlayRequested += Play; movieBrowser.FavoriteRequested += ToggleFavorite;
+        movieBrowser.ResumeRequested += StartPlayback;
         seriesBrowser.PlayRequested += Play;
         seriesBrowser.ResumeRequested += StartPlayback;
         grid.PlayRequested += SelectCard; grid.FavoriteRequested += ToggleFavorite;
@@ -94,8 +111,6 @@ public sealed class MainForm : Form
         };
         Shown += async (_, _) =>
         {
-            try { if (File.Exists(settingsPath)) settings = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(await File.ReadAllTextAsync(settingsPath)) ?? new(); }
-            catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { status.Text = "Settings unavailable; using defaults"; }
             metadataClient.PreferOmdb = settings.MetadataSource == "OMDb";
             if (settings.Playlists.Count > 0) await LoadPlaylist(settings.Playlists[Math.Clamp(settings.LastSelectedIndex, 0, settings.Playlists.Count-1)]);
             else ApplyFilters();
@@ -133,24 +148,44 @@ public sealed class MainForm : Form
         }
         var brand = Label("STREAM", 23, Theme.Accent); brand.SetBounds(24, 26, 180, 50); sidebar.Controls.Add(brand);
         var caption = Label("YOUR WORLD. ON PLAY.", 8, Theme.Muted); caption.SetBounds(26, 78, 185, 24); sidebar.Controls.Add(caption);
-        string[] names = { "Live TV", "Movies", "Series", "Kids", "Favorites", "Settings" };
-        string[] icons = { "◉", "▶", "▤", "☺", "★", "⚙" };
-        for (int i = 0; i < names.Length; i++)
+        for (int i = 0; i < NavNames.Length; i++)
         {
-            string name = names[i]; var b = Button(icons[i]+"    "+name, 188, () => { if (name == "Settings") OpenSettings(); else SwitchView(name); });
+            string name = NavNames[i]; var b = Button(NavIcons[i]+"    "+name, 188, () => { if (name == "Settings") OpenSettings(); else SwitchView(name); });
+            b.AccessibleName = name; windowTips.SetToolTip(b, name);
             b.SetBounds(16, 142+i*58, 188, 48); nav[name] = b; sidebar.Controls.Add(b);
         }
         var hint = Label("PERSONAL LIBRARY\nRight-click a card to favorite\nF11  Fullscreen   •   Esc  Return", 9, Theme.Muted);
         hint.Dock = DockStyle.Bottom; hint.Height = 110; hint.Padding = new Padding(22, 0, 12, 20); sidebar.Controls.Add(hint);
+        wideSidebarOnly.AddRange(new Control[] { brand, caption, hint });
         var searchBox = new BufferedPanel { BackColor = Theme.Surface, Location = new Point(30, 20), Size = new Size(370, 44), Padding = new Padding(16, 11, 16, 8) };
         search.Dock = DockStyle.Fill; searchBox.Controls.Add(search); top.Controls.Add(searchBox);
         var profile = Label("●   LOCAL VIEWER", 9, Theme.Accent); profile.Size = new Size(170, 25);
         top.Controls.Add(profile); top.Controls.Add(status); top.Controls.Add(clock);
-        top.Resize += (_, _) => { profile.Location = new Point(top.Width-190, 14); clock.SetBounds(top.Width-190, 42, 170, 24); status.SetBounds(420, 25, Math.Max(0, top.Width-620), 30); };
+        top.Resize += (_, _) =>
+        {
+            bool wide = top.Width >= 820;
+            profile.Visible = clock.Visible = wide;
+            int left = top.Width < 600 ? 12 : 30;
+            searchBox.SetBounds(left, 20, Math.Clamp(top.Width-left-24, 160, 370), 44);
+            profile.Location = new Point(top.Width-190, 14); clock.SetBounds(top.Width-190, 42, 170, 24);
+            status.SetBounds(searchBox.Right+20, 25, Math.Max(0, top.Width-searchBox.Right-20-(wide ? 200 : 12)), 30);
+        };
         heading.SetBounds(12, 0, 330, 48); libraryHeader.Controls.Add(heading);
-        var subtitle = Label("Discover your next favorite. Select a card to start watching.", 10, Theme.Muted); subtitle.SetBounds(14, 49, 550, 30); libraryHeader.Controls.Add(subtitle);
+        subtitle.SetBounds(14, 49, 550, 30); libraryHeader.Controls.Add(subtitle);
         categories.Anchor = AnchorStyles.Top | AnchorStyles.Right; libraryHeader.Controls.Add(categories);
-        libraryHeader.Resize += (_, _) => categories.Location = new Point(libraryHeader.Width-218, 18);
+        int shelfX = 12;
+        foreach (var (name, width) in new[] { (ShelfAll, 90), (ShelfRecent, 190), (ShelfFavorites, 140) })
+        {
+            string label = name == ShelfRecent ? "⟲  Recently watched" : name == ShelfFavorites ? "★  Favorites" : name;
+            var b = Button(label, width, () => SelectShelf(name)); b.SetBounds(shelfX, 90, width, 38); b.AccessibleName = name + " shelf";
+            shelfButtons[name] = b; libraryHeader.Controls.Add(b); shelfX += width + 8;
+        }
+        libraryHeader.Resize += (_, _) =>
+        {
+            categories.Location = new Point(Math.Max(12, libraryHeader.Width-218), 18);
+            heading.Width = Math.Clamp(libraryHeader.Width-250, 120, 330);
+            subtitle.Visible = libraryHeader.Width >= 720; subtitle.Width = Math.Clamp(libraryHeader.Width-250, 0, 550);
+        };
         categories.SetCategories(Array.Empty<string>());
         library.Controls.Add(grid); library.Controls.Add(libraryHeader); library.Controls.Add(seriesBrowser); library.Controls.Add(movieBrowser);
         playerHeader.Controls.Add(Button("‹  Library", 110, () => { if (fullscreen) SetFullscreen(); ShowLibrary(); }));
@@ -163,8 +198,12 @@ public sealed class MainForm : Form
         volume.Scroll += (_, _) => player.Volume = volume.Value;
         var volumeLabel = Label("VOL", 9, Theme.Muted); volumeLabel.Size = new Size(34, 38); controls.Controls.Add(volumeLabel); controls.Controls.Add(volume);
         favorite.Click += (_, _) => { if (current != null) ToggleFavorite(current); }; controls.Controls.Add(favorite);
-        controls.Controls.Add(Button("Guide", 76, () => guide.Visible = !guide.Visible)); controls.Controls.Add(Button("⛶  Expand", 110, SetFullscreen));
+        var guideButton = Button("Guide", 76, () => guide.Visible = !guide.Visible); var expandButton = Button("⛶  Expand", 110, SetFullscreen);
+        controls.Controls.Add(guideButton); controls.Controls.Add(expandButton);
         controls.Controls.Add(Button("Fullscreen", 110, ToggleImmersive));
+        // Controls grow to as many wrapped rows as the width needs; a small window hides the extras.
+        controls.AutoSize = true; controls.AutoSizeMode = AutoSizeMode.GrowAndShrink; controls.MinimumSize = new Size(0, 56);
+        compactPlayerHidden.AddRange(new Control[] { volumeLabel, volume, guideButton, expandButton });
         var guideText = Label("CHANNEL GUIDE\n\nNo programme data supplied.\n\nThis M3U source contains channel addresses only. XMLTV programme listings are not configured.", 11, Theme.Muted); guideText.Dock = DockStyle.Fill; guide.Controls.Add(guideText);
         playback.Controls.Add(video); playback.Controls.Add(guide); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
         SwitchView("Live TV"); ResumeLayout(true);
@@ -172,9 +211,27 @@ public sealed class MainForm : Form
     private void SwitchView(string name)
     {
         CloseDetailsViews();
-        view = name; heading.Text = name;
+        view = name; heading.Text = name; shelf = ShelfAll;
         foreach (var pair in nav) { pair.Value.Active = pair.Key == name; pair.Value.Invalidate(); }
+        grid.PosterMode = name is "Movies" or "Series";
+        UpdateShelfHeader();
         ShowLibrary(); ApplyFilters();
+    }
+    private void SelectShelf(string name)
+    {
+        shelf = name; UpdateShelfHeader(); ApplyFilters(); grid.Focus();
+    }
+    private void UpdateShelfHeader()
+    {
+        bool shelves = ShelvesVisible;
+        foreach (var pair in shelfButtons) { pair.Value.Visible = shelves; pair.Value.Active = pair.Key == shelf; }
+        libraryHeader.Height = shelves ? 140 : 100;
+        string noun = view == "Movies" ? "movies" : "shows";
+        subtitle.Text = !shelves || shelf == ShelfAll ? "Discover your next favorite. Select a card to start watching."
+            : shelf == ShelfRecent ? $"Pick up where you left off. Select a card to resume." : $"Your favorite {noun}. Right-click a card to remove it.";
+        grid.EmptyMessage = !shelves || shelf == ShelfAll ? ChannelGrid.DefaultEmptyMessage
+            : shelf == ShelfRecent ? $"No recently watched {noun} yet. Anything you start watching appears here, even after closing the app."
+            : $"No favorite {noun} yet. Right-click a card, or use Add to Favorites on its details page.";
     }
     private void ShowLibrary()
     {
@@ -195,9 +252,10 @@ public sealed class MainForm : Form
             timing.Text = "00:00 / LIVE";
             guide.Visible = false;
         }
-        seriesBrowser.RefreshProgress(); movieBrowser.RefreshFavorite();
+        seriesBrowser.RefreshProgress(); movieBrowser.RefreshFavorite(); movieBrowser.RefreshProgress();
         ApplyFilters();
         SuspendLayout(); playback.Visible = false; library.Visible = true; ResumeLayout(true);
+        ApplyResponsiveLayout();
     }
     private void ApplyFilters()
     {
@@ -206,16 +264,49 @@ public sealed class MainForm : Form
         string category = categories.SelectedCategory;
         var filtered = viewItems.Where(c => category == "All categories" || c.Group.Equals(category, StringComparison.OrdinalIgnoreCase));
         var cards = SeriesCatalog.Cards(filtered, search.Text.Trim()).ToList();
-        foreach (var card in cards.Where(c => c.Episodes.Count > 0))
+        var watched = new Dictionary<ChannelItem, DateTime>(ReferenceEqualityComparer.Instance);
+        foreach (var card in cards) { var at = AnnotateProgress(card); if (at.HasValue) watched[card] = at.Value; }
+        DateTime LastWatched(ChannelItem c) => watched.TryGetValue(c, out var at) ? at : DateTime.MinValue;
+        IEnumerable<ChannelItem> shown = !ShelvesVisible || shelf == ShelfAll
+            ? cards.OrderByDescending(c => c.Episodes.Count > 0 ? LastWatched(c) : DateTime.MinValue)
+            : shelf == ShelfRecent
+                ? cards.Where(watched.ContainsKey).OrderByDescending(LastWatched)
+                : cards.Where(c => c.Favorite || c.Episodes.Any(e => e.Favorite));
+        grid.SetItems(shown);
+    }
+    // Sets the card's resume label and progress bar; returns when it was last watched (null if never).
+    private DateTime? AnnotateProgress(ChannelItem card)
+    {
+        card.ResumeSummary = ""; card.Progress = 0;
+        if (!WatchHistory.Tracks(card)) return null;
+        var progress = watchHistory.Get(card);
+        if (progress == null) return null;
+        var target = WatchHistory.ResumeTarget(card, progress);
+        if (card.Kind == "Movies")
         {
-            var progress = watchHistory.Get(card);
-            var target = WatchHistory.Resolve(card, progress);
-            if (target.Episode != null) card.ResumeSummary = $"Resume · S{target.Episode.SeasonNumber} E{target.Episode.EpisodeNumber}";
+            if (target.Item != null)
+            {
+                card.ResumeSummary = progress.DurationMs > 0 ? $"Resume · {WatchHistory.FormatTime(progress.DurationMs - progress.PositionMs)} left" : $"Resume · {WatchHistory.FormatTime(progress.PositionMs)}";
+                card.Progress = progress.DurationMs > 0 ? (double)progress.PositionMs / progress.DurationMs : 0;
+            }
+            else if (progress.Completed) card.ResumeSummary = "Watched";
         }
-        grid.SetItems(cards.OrderByDescending(c => c.Episodes.Count > 0 ? watchHistory.Get(c)?.UpdatedUtc ?? DateTime.MinValue : DateTime.MinValue));
+        else if (target.Item != null)
+        {
+            card.ResumeSummary = $"Resume · S{target.Item.SeasonNumber} E{target.Item.EpisodeNumber}";
+            if (target.Position > 0 && progress.DurationMs > 0) card.Progress = (double)target.Position / progress.DurationMs;
+        }
+        else if (progress.Completed) card.ResumeSummary = "Series completed";
+        return progress.UpdatedUtc;
     }
     private void SelectCard(ChannelItem card)
     {
+        // Recently watched is for picking up quickly: a click resumes immediately instead of opening details.
+        if (ShelvesVisible && shelf == ShelfRecent)
+        {
+            var target = WatchHistory.ResumeTarget(card, watchHistory.Get(card));
+            if (target.Item != null) { StartPlayback(target.Item, target.Position); return; }
+        }
         if (card.Kind == "Movies") { movieBrowser.ShowMovie(card); ShowDetails(movieBrowser); return; }
         if (card.Episodes.Count > 0) { seriesBrowser.ShowSeries(card); ShowDetails(seriesBrowser); return; }
         Play(card);
@@ -242,6 +333,7 @@ public sealed class MainForm : Form
         resumeDeadline = DateTime.UtcNow.AddSeconds(40); nextHistorySave = DateTime.UtcNow.AddSeconds(10);
         current = channel; now.Text = channel.Name; favorite.Text = channel.Favorite ? "★ Favorited" : "☆ Favorite";
         SuspendLayout(); library.Visible = false; playback.Visible = true; ResumeLayout(true);
+        ApplyResponsiveLayout();
         using var media = new Media(vlc, channel.Url, FromType.FromLocation);
         player.Play(media); player.Volume = 80;
     }
@@ -265,7 +357,7 @@ public sealed class MainForm : Form
     }
     private void CaptureProgress()
     {
-        if (resourcesDisposed || current?.Kind != "Series" || pendingResume.HasValue) return;
+        if (resourcesDisposed || current == null || !WatchHistory.Tracks(current) || pendingResume.HasValue) return;
         bool ended = player.State == VLCState.Ended;
         if (ended && endedRecorded) return;
         long time = player.Time;
@@ -321,7 +413,7 @@ public sealed class MainForm : Form
         SuspendLayout(); fullscreen = !fullscreen;
         if (fullscreen) { priorState = WindowState; library.Visible = false; playback.Visible = true; WindowState = FormWindowState.Maximized; }
         else WindowState = priorState;
-        chrome.Visible = top.Visible = sidebar.Visible = !fullscreen; ResumeLayout(true);
+        ResumeLayout(true); ApplyResponsiveLayout();
     }
     private void ToggleMaximize()
     {
@@ -357,12 +449,50 @@ public sealed class MainForm : Form
             Bounds = immersiveRestoreBounds;
             WindowState = immersiveRestoreState;
         }
-        chrome.Visible = top.Visible = sidebar.Visible = !immersive && !fullscreen;
         playerHeader.Visible = playerControls.Visible = !immersive;
         guide.Visible = !immersive && restoreGuide;
-        playback.Padding = immersive ? Padding.Empty : new Padding(24);
         playback.ResumeLayout(true); ResumeLayout(true);
+        ApplyResponsiveLayout();
         video.Focus();
+    }
+
+    // One place decides what is shown for the current window size and mode, so a window snapped to half
+    // the screen or shrunk into a corner keeps the video large and the controls reachable.
+    private bool applyingLayout;
+    private void ApplyResponsiveLayout()
+    {
+        if (applyingLayout || IsDisposed) return;
+        applyingLayout = true;
+        try
+        {
+            SuspendLayout();
+            int border = ResizeBorder;
+            if (Padding.All != border) Padding = new Padding(border);
+            bool narrow = ClientSize.Width < 1000;
+            bool compactPlayer = playback.Visible && (ClientSize.Width < 1000 || ClientSize.Height < 640);
+            chrome.Visible = !immersive && !fullscreen;
+            top.Visible = sidebar.Visible = !immersive && !fullscreen && !compactPlayer;
+            // Narrow library: icon-only sidebar.
+            int sidebarWidth = narrow ? 72 : 220;
+            if (sidebar.Width != sidebarWidth)
+            {
+                sidebar.Width = sidebarWidth;
+                foreach (var c in wideSidebarOnly) c.Visible = !narrow;
+                for (int i = 0; i < NavNames.Length; i++)
+                {
+                    var b = nav[NavNames[i]];
+                    b.Text = narrow ? NavIcons[i] : NavIcons[i] + "    " + NavNames[i];
+                    b.SetBounds(narrow ? 12 : 16, (narrow ? 20 : 142) + i*58, narrow ? 48 : 188, 48);
+                }
+            }
+            library.Padding = new Padding(narrow ? 8 : 20);
+            playback.Padding = immersive ? Padding.Empty : new Padding(compactPlayer ? 4 : 24);
+            playerHeader.Height = compactPlayer ? 50 : 62;
+            foreach (var c in compactPlayerHidden) c.Visible = !compactPlayer;
+            seek.Width = compactPlayer ? Math.Clamp(ClientSize.Width - 420, 120, 230) : 230;
+            if (compactPlayer && guide.Visible) guide.Visible = false;
+        }
+        finally { ResumeLayout(true); applyingLayout = false; }
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -382,9 +512,73 @@ public sealed class MainForm : Form
 
     // Win32 maximize coordinates are relative to the selected monitor, not the desktop.
     // Resolve them on every maximize (including Win+Up), rather than caching the startup screen.
+    // A borderless window normally cannot be resized or snapped. WS_THICKFRAME + WS_MAXIMIZEBOX enable
+    // Windows Snap (Win+Arrow, dragging to screen edges/corners); WM_NCCALCSIZE hides the frame they add.
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            const int WS_THICKFRAME = 0x00040000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000, WS_SYSMENU = 0x00080000;
+            var cp = base.CreateParams; cp.Style |= WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU; return cp;
+        }
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (Padding.All <= 0) return;
+        using var edge = new Pen(Color.FromArgb(44, 49, 68));
+        e.Graphics.DrawRectangle(edge, 0, 0, ClientSize.Width-1, ClientSize.Height-1);
+    }
+    private int HitTestEdge(Point client)
+    {
+        int b = ResizeBorder;
+        if (b <= 0) return 0;
+        int grip = b * 2; // corners are easier to grab than edges
+        bool left = client.X < b, right = client.X >= ClientSize.Width-b, topEdge = client.Y < b, bottom = client.Y >= ClientSize.Height-b;
+        bool leftC = client.X < grip, rightC = client.X >= ClientSize.Width-grip, topC = client.Y < grip, bottomC = client.Y >= ClientSize.Height-grip;
+        if ((topEdge && leftC) || (left && topC)) return 13;        // HTTOPLEFT
+        if ((topEdge && rightC) || (right && topC)) return 14;      // HTTOPRIGHT
+        if ((bottom && leftC) || (left && bottomC)) return 16;      // HTBOTTOMLEFT
+        if ((bottom && rightC) || (right && bottomC)) return 17;    // HTBOTTOMRIGHT
+        if (left) return 10; if (right) return 11; if (topEdge) return 12; if (bottom) return 15;
+        return 0;
+    }
+    private void LoadSettingsFile()
+    {
+        try { if (File.Exists(settingsPath)) settings = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(settingsPath)) ?? new(); }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { status.Text = "Settings unavailable; using defaults"; }
+    }
+    private void RestoreWindowPlacement()
+    {
+        if (settings.WindowBounds is { Length: 4 } b)
+        {
+            var saved = new Rectangle(b[0], b[1], Math.Max(MinimumSize.Width, b[2]), Math.Max(MinimumSize.Height, b[3]));
+            // Only restore if a usable part of the window lands on a connected monitor.
+            bool visible = Screen.AllScreens.Any(s => Rectangle.Intersect(s.WorkingArea, saved) is var overlap && overlap.Width >= 160 && overlap.Height >= 100);
+            if (visible) { StartPosition = FormStartPosition.Manual; Bounds = saved; }
+        }
+        if (settings.WindowMaximized) WindowState = FormWindowState.Maximized;
+    }
+    private void SaveWindowPlacement()
+    {
+        var state = immersive ? immersiveRestoreState : fullscreen ? priorState : WindowState;
+        var bounds = immersive ? immersiveRestoreBounds : WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        if (bounds.Width < MinimumSize.Width || bounds.Height < MinimumSize.Height) return;
+        settings.WindowBounds = new[] { bounds.X, bounds.Y, bounds.Width, bounds.Height };
+        settings.WindowMaximized = state == FormWindowState.Maximized;
+    }
     protected override void WndProc(ref Message m)
     {
+        const int WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084;
+        if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero) { m.Result = IntPtr.Zero; return; } // client area = whole window
         base.WndProc(ref m);
+        if (m.Msg == WM_NCHITTEST && m.Result == (IntPtr)1) // HTCLIENT: the thin padding ring resizes the window
+        {
+            long lp = m.LParam.ToInt64();
+            int edge = HitTestEdge(PointToClient(new Point(unchecked((short)(lp & 0xffff)), unchecked((short)((lp >> 16) & 0xffff)))));
+            if (edge != 0) m.Result = (IntPtr)edge;
+            return;
+        }
         if (m.Msg != 0x0024 || immersive) return; // WM_GETMINMAXINFO
         var screen = Screen.FromHandle(Handle);
         var info = Marshal.PtrToStructure<MinMaxInfo>(m.LParam);

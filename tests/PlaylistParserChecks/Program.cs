@@ -122,6 +122,23 @@ var finalEpisode = sampleShow.Episodes.Last(); history.Save(finalEpisode, 180000
 Equal(WatchHistory.Resolve(sampleShow, history.Get(sampleShow)).Episode, null, "Finished final episode does not restart");
 var kidsShow = new ChannelItem { Name = sampleShow.Name, IsKids = true };
 Equal(history.Get(kidsShow), null, "Kids history remains separate");
+var resumeMovie = new ChannelItem { Name = "The Example Movie (2020)", Kind = "Movies", Url = "https://example.com/resumeMovie" };
+Equal(WatchHistory.ResumeTarget(resumeMovie, history.Get(resumeMovie)).Item, null, "Unwatched resumeMovie has nothing to resume");
+Equal(history.Save(resumeMovie, 2_400_000, 7_200_000), true, "Save movie progress");
+var restartedMovie = new WatchHistory(historyPath).Get(resumeMovie)!;
+Equal(restartedMovie.PositionMs, 2_400_000L, "Movie progress survives app restart");
+Equal(WatchHistory.ResumeTarget(resumeMovie, restartedMovie).Position, 2_400_000L, "Movie resumes at saved position");
+var rotatedMovie = new ChannelItem { Name = resumeMovie.Name, Kind = "Movies", Url = "https://new.example/resumeMovie" };
+Equal(WatchHistory.ResumeTarget(rotatedMovie, history.Get(rotatedMovie)).Item!.Url, rotatedMovie.Url, "Movie resume survives playlist URL rotation");
+Equal(history.Get(new ChannelItem { Name = resumeMovie.Name, Kind = "Movies", IsKids = true }), null, "Kids resumeMovie history remains separate");
+Equal(history.Get(sampleShow)!.Url, finalEpisode.Url, "Movie and series history do not collide");
+history.Save(resumeMovie, 6_900_000, 7_200_000);
+Equal(history.Get(resumeMovie)!.Completed, true, "Movie in its credits counts as watched");
+Equal(WatchHistory.ResumeTarget(resumeMovie, history.Get(resumeMovie)).Item, null, "Watched resumeMovie does not offer resume");
+history.Save(new ChannelItem { Name = "News Channel", Kind = "Live TV", Url = "https://example.com/live" }, 60_000, 0);
+Equal(history.Get(new ChannelItem { Name = "News Channel", Kind = "Live TV" }), null, "Live TV is not added to watch history");
+Equal(WatchHistory.FormatTime(3_725_000), "1:02:05", "Long resume time format");
+Equal(WatchHistory.FormatTime(125_000), "2:05", "Short resume time format");
 File.WriteAllText(historyPath, "invalid json");
 Equal(new WatchHistory(historyPath).Get(sampleShow), null, "Corrupt history does not block playback");
 const string metadataJson = """

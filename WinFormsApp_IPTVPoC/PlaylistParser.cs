@@ -59,6 +59,7 @@ public sealed class ChannelItem
     public int? EpisodeNumber { get; set; }
     public List<ChannelItem> Episodes { get; set; } = new();
     public string ResumeSummary { get; set; } = "";
+    public double Progress { get; set; } // 0..1 watched fraction for the card progress bar; 0 hides it.
     public string CardTitle => Episodes.Count == 0 && EpisodeNumber.HasValue ? $"E{EpisodeNumber:00}  ·  {(EpisodeTitle.Length > 0 ? EpisodeTitle : SeriesTitle)}" : Name;
     public string CardSubtitle => ResumeSummary.Length > 0 ? ResumeSummary : Episodes.Count > 0 ? $"{Episodes.Count} episodes · {Episodes.Where(e => e.SeasonNumber.HasValue).Select(e => e.SeasonNumber).Distinct().Count()} seasons" : Kind == "Series" ? SeriesCatalog.SeasonLabel(SeasonNumber) : Group;
 }

@@ -2,11 +2,11 @@ namespace WinFormsApp_IPTVPoC;
 
 internal sealed class SeriesBrowser : BufferedPanel
 {
-    private readonly Label title = new() { ForeColor = Color.White, Font = new Font("Segoe UI", 22, FontStyle.Bold), AutoEllipsis = true, Dock = DockStyle.Top, Height = 60 };
+    private readonly Label title = new() { ForeColor = Color.White, Font = new Font("Segoe UI", 26, FontStyle.Bold), AutoEllipsis = true, Dock = DockStyle.Top, Height = 70, UseMnemonic = false };
     private readonly Label detail = new() { ForeColor = Theme.Muted, Font = new Font("Segoe UI", 9), AutoEllipsis = true, Dock = DockStyle.Bottom, Height = 30 };
     private readonly CategoryPicker seasons = new() { AccessibleName = "Choose season" };
     private readonly CategoryPicker metadataMatch = new() { Width = 290, AccessibleName = "Choose matching show" };
-    private readonly PosterView poster = new() { Dock = DockStyle.Left, Width = 210 };
+    private readonly PosterView poster = new() { Dock = DockStyle.Left, Width = 320 };
     private readonly MetadataTable information = new();
     private readonly BufferedPanel overview = new() { Dock = DockStyle.Fill, Padding = new Padding(12, 16, 12, 12) };
     private readonly BufferedPanel episodePage = new() { Dock = DockStyle.Fill, Visible = false };
@@ -65,6 +65,7 @@ internal sealed class SeriesBrowser : BufferedPanel
         var copy = new BufferedPanel { Dock = DockStyle.Fill, Padding = new Padding(24, 0, 0, 0) };
         copy.Controls.Add(information); copy.Controls.Add(actions); copy.Controls.Add(title);
         overview.Controls.Add(copy); overview.Controls.Add(poster);
+        overview.Resize += (_, _) => poster.Width = Math.Clamp(overview.Width * 30 / 100, 140, 340);
         var episodeHeader = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 62, Padding = new Padding(12, 4, 0, 4) };
         var details = new ModernButton { Text = "‹  Series details", Width = 150 };
         details.Click += (_, _) => { episodePage.Visible = false; overview.Visible = true; RefreshProgress(); };
@@ -145,7 +146,8 @@ internal sealed class SeriesBrowser : BufferedPanel
         if (series == null) return;
         var progress = history?.Get(series); var target = WatchHistory.Resolve(series, progress);
         resume.Enabled = target.Episode != null;
-        resume.Text = target.Episode == null ? progress?.Completed == true ? "Series completed" : "No saved progress" : $"▶  Resume S{target.Episode.SeasonNumber} E{target.Episode.EpisodeNumber} · {TimeSpan.FromMilliseconds(target.Position):hh\\:mm\\:ss}";
+        resume.Text = target.Episode == null ? progress?.Completed == true ? "Series completed" : "No saved progress" : $"▶  Resume S{target.Episode.SeasonNumber} E{target.Episode.EpisodeNumber} · {WatchHistory.FormatTime(target.Position)}";
+        resume.Active = target.Episode != null; watch.Active = target.Episode == null;
         watch.Text = allEpisodes.Any(e => e.SeasonNumber == 1 && e.EpisodeNumber == 1) ? "▶  Watch S1 E1" : "▶  Watch first available";
         watch.Enabled = allEpisodes.Count > 0;
     }

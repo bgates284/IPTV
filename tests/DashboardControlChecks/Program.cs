@@ -105,6 +105,16 @@ internal static class Program
         using var bitmap = new Bitmap(canvas.Width, canvas.Height);
         canvas.DrawToBitmap(bitmap, canvas.ClientRectangle);
         string preview = Path.Combine(AppContext.BaseDirectory, "rounded-controls.png"); bitmap.Save(preview);
+        var posterItems = Enumerable.Range(0, 12).Select(i => new ChannelItem { Name = "Example Movie " + i, Kind = "Movies", Group = "Drama", Favorite = i == 1,
+            ResumeSummary = i == 0 ? "Resume · 42:10 left" : i == 2 ? "Watched" : "", Progress = i == 0 ? 0.6 : 0 }).ToList();
+        grid.GetType().GetProperty("PosterMode")!.SetValue(grid, true);
+        Call(grid, "SetItems", posterItems);
+        int RowHeight() => (int)grid.GetType().GetProperty("RowHeight", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(grid)!;
+        Check(RowHeight() > 330, "Poster mode uses tall poster cards");
+        using (var posterBitmap = new Bitmap(canvas.Width, canvas.Height))
+        { canvas.DrawToBitmap(posterBitmap, canvas.ClientRectangle); posterBitmap.Save(Path.Combine(AppContext.BaseDirectory, "poster-grid.png")); }
+        grid.GetType().GetProperty("PosterMode")!.SetValue(grid, false);
+        Call(grid, "SetItems", items);
         Call(grid, "SetItems", new List<ChannelItem>());
         Check(Value() == 0 && !((Control)bar).Visible, "Empty result resets and hides scrollbar");
         using var seriesCanvas = new Panel { Size = new Size(1120, 700), BackColor = canvas.BackColor };
