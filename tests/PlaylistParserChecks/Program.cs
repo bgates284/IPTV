@@ -1,0 +1,293 @@
+using WinFormsApp_IPTVPoC;
+
+int checks = 0;
+void Equal<T>(T actual, T expected, string description)
+{
+    if (!EqualityComparer<T>.Default.Equals(actual, expected)) throw new Exception($"{description}: expected '{expected}', got '{actual}'");
+    checks++;
+}
+foreach (string group in new[] { "SPORTS | Football", "Sports: Football", "Sports/Football", "Sports > Football", "Sports;Football", "Sports - Football" })
+    Equal(PlaylistParser.RootCategory(group), "Sports", group);
+Equal(PlaylistParser.RootCategory("Sci-Fi | Classics"), "Sci-Fi", "Keep hyphenated names");
+Equal(PlaylistParser.RootCategory(" ;;  "), "Other", "Empty segments");
+Equal(PlaylistParser.RootCategory("  "), "Other", "Missing group");
+foreach (var (group, root) in new[] { ("Kids | Preschool", "Kids"), ("Movies > Kids", "Movies"), ("Children's: Learning", "Children's"), ("Preschool / English", "Preschool") })
+{
+    Equal(PlaylistParser.RootCategory(group), root, "Condense children's category path");
+    Equal(PlaylistParser.IsKidsCategory(group), true, "Detect kids before condensation");
+}
+Equal(PlaylistParser.IsKidsCategory("Animation | Adult"), false, "Do not assume all animation is kids content");
+Equal(PlaylistParser.IsKidsCategory("Sports | Football"), false, "General content is not kids content");
+var entries = PlaylistParser.Parse("""
+#EXTM3U
+#EXTINF:-1 tvg-logo="https://img.example/poster.jpg?a=1&amp;b=2" group-title="US | Movies",Film, The Sequel
+#EXTVLCOPT:http-referrer=https://example.com
+https://stream.example/movie/1
+#EXTINF:-1 group-title="Movies | Kids" tvg-logo="file:///tmp/private.png",Kids film
+https://stream.example/movie/2
+#EXTINF:-1 group-title="Drama | Series" tvg-logo="not-a-url",Series title
+https://stream.example/series/3
+#EXTINF:-1 group-title="Sports | Football",Live channel
+https://stream.example/live/4
+#EXTINF:-1 group-title="News",Invalid stream
+file:///tmp/invalid
+""");
+Equal(entries.Count, 4, "Only supported stream schemes");
+Equal(entries[0].Name, "Film, The Sequel", "Commas in title");
+Equal(entries[0].ArtworkUrl, "https://img.example/poster.jpg?a=1&b=2", "Decode artwork URL entities");
+Equal(entries[0].Group, "Us", "Root category");
+Equal(entries[0].SourceGroup, "US | Movies", "Preserve original category");
+Equal(entries[0].Kind, "Movies", "Infer type before category condensation");
+Equal(entries[1].Group, "Movies", "Kids category condenses");
+Equal(entries[1].IsKids, true, "Kids marker survives condensation");
+Equal(LibraryFilter.InView(entries[1], "Kids"), true, "Kids appear in Kids menu");
+Equal(LibraryFilter.InView(entries[1], "Movies"), false, "Kids excluded from general Movies menu");
+Equal(LibraryFilter.InView(entries[0], "Kids"), false, "General movies excluded from Kids menu");
+Equal(LibraryFilter.InView(entries[0], "Movies"), true, "General movies remain in Movies");
+entries[1].Favorite = true;
+Equal(LibraryFilter.InView(entries[1], "Favorites"), true, "Favorites retain favorited kids content");
+Equal(entries[1].ArtworkUrl, "", "Reject file artwork");
+Equal(entries[2].Kind, "Series", "Series classification");
+Equal(entries[2].ArtworkUrl, "", "Reject malformed artwork");
+Equal(entries[3].Group, "Sports", "Sports category condenses");
+Equal(entries[3].Kind, "Live TV", "Live TV classification");
+var series = PlaylistParser.Parse("""
+#EXTM3U
+#EXTINF:-1 group-title="Series | Drama",The Example S02E10 - Finale
+https://example.com/series/210
+#EXTINF:-1 group-title="Series | Drama",The Example S01 E02 - Second Episode
+https://example.com/series/102
+#EXTINF:-1 group-title="Series | Drama",The Example 1x01 - Pilot
+https://example.com/series/101
+#EXTINF:-1 group-title="Series | Drama",Another Show Season 1 Episode 3 - Third
+https://example.com/series/103
+#EXTINF:-1 group-title="Series | Drama",Unknown standalone title
+https://example.com/series/unknown
+#EXTINF:-1 group-title="Series | Drama" series-name="Metadata Show" season-number="0" episode-number="1",Christmas special
+https://example.com/series/special
+#EXTINF:-1 group-title="Kids | Series",The Example S01E01 - Kids version
+https://example.com/series/kids101
+""");
+var cards = SeriesCatalog.Cards(series, "").ToList();
+Equal(cards.Count, 5, "One card per show; kids remain separate");
+var show = cards.Single(c => c.Name == "The Example" && !c.IsKids);
+Equal(show.Episodes.Count, 3, "All seasons consolidated");
+Equal(show.Url, "", "Series card is never a playable stream");
+Equal(show.Episodes[0].EpisodeNumber, 1, "Sort episodes numerically");
+Equal(show.Episodes[1].EpisodeNumber, 2, "Second episode in order");
+Equal(show.Episodes[2].SeasonNumber, 2, "Sort seasons numerically");
+Equal(show.Episodes[0].EpisodeTitle, "Pilot", "Extract episode title");
+Equal(show.Episodes[0].Url, "https://example.com/series/101", "Retain actual playback URL");
+var seasonSearch = SeriesCatalog.Cards(series, "Finale").Single();
+Equal(seasonSearch.Episodes.Count, 3, "Episode search retains complete show");
+Equal(SeriesCatalog.SeasonLabel(0), "Specials", "Season zero is specials");
+Equal(SeriesCatalog.SeasonLabel(null), "Other episodes", "Unknown season remains available");
+Equal(cards.Single(c => c.Name == "Unknown standalone title").Episodes[0].SeasonNumber, null, "Do not invent season metadata");
+Equal(cards.Single(c => c.Name == "Metadata Show").Episodes[0].SeasonNumber, 0, "Explicit metadata overrides title inference");
+Equal(series[3].SeriesTitle, "Another Show", "Long season episode naming");
+foreach (string name in new[] { "Show_S01E02", "Show.S01.E02", "Show S01/E02" })
+{
+    var episode = new ChannelItem { Name = name, Kind = "Series" };
+    SeriesCatalog.Enrich(episode);
+    Equal(episode.SeriesTitle, "Show", "Handle episode separators");
+    Equal(episode.EpisodeNumber, 2, "Extract episode after separator");
+}
+Equal(SeriesCatalog.Cards(series.Where(c => LibraryFilter.InView(c, "Series")), "").Count(), 4, "General Series excludes kids shows");
+foreach (string name in new[] { "Title S2013 E23", "Title S2013E23", "Title 2013x23", "Title Season 2013 Episode 23" })
+{
+    var episode = new ChannelItem { Name = name, Kind = "Series" };
+    SeriesCatalog.Enrich(episode);
+    Equal(episode.SeriesTitle, "Title", "Four-digit season show title");
+    Equal(episode.SeasonNumber, 2013, "Four-digit season number");
+    Equal(episode.EpisodeNumber, 23, "Four-digit season episode");
+}
+var sampleShow = new ChannelItem { Name = "The Example", SeriesTitle = "The Example", Episodes = show.Episodes };
+var firstEpisode = SeriesCatalog.FirstEpisode(sampleShow.Episodes)!;
+Equal(firstEpisode.EpisodeNumber, 1, "Watch starts at episode one");
+Equal(firstEpisode.SeasonNumber, 1, "Watch starts at season one");
+string historyPath = Path.Combine(AppContext.BaseDirectory, "test-history-" + Guid.NewGuid() + ".json");
+var history = new WatchHistory(historyPath);
+Equal(history.Save(firstEpisode, 123456, 1800000), true, "Save progress");
+var restartedHistory = new WatchHistory(historyPath);
+var savedProgress = restartedHistory.Get(sampleShow)!;
+Equal(savedProgress.PositionMs, 123456L, "Restart preserves timestamp");
+Equal(WatchHistory.Resolve(sampleShow, savedProgress).Episode!.Url, firstEpisode.Url, "Resume correct episode");
+Equal(WatchHistory.Resolve(sampleShow, savedProgress).Position, 123456L, "Resume correct position");
+var replacedUrl = new ChannelItem { Name = sampleShow.Name, SeriesTitle = sampleShow.SeriesTitle, Episodes = new() { new ChannelItem { Name = firstEpisode.Name, SeasonNumber = 1, EpisodeNumber = 1, Url = "https://new.example/1" } } };
+Equal(WatchHistory.Resolve(replacedUrl, savedProgress).Episode!.Url, "https://new.example/1", "Resume survives playlist URL rotation");
+history.Save(firstEpisode, 1790000, 1800000);
+Equal(history.Get(sampleShow)!.Completed, true, "Mark finished episode");
+Equal(WatchHistory.Resolve(sampleShow, history.Get(sampleShow)).Episode!.EpisodeNumber, 2, "Finished episode resumes next episode");
+var finalEpisode = sampleShow.Episodes.Last(); history.Save(finalEpisode, 1800000, 1800000, true);
+Equal(WatchHistory.Resolve(sampleShow, history.Get(sampleShow)).Episode, null, "Finished final episode does not restart");
+var kidsShow = new ChannelItem { Name = sampleShow.Name, IsKids = true };
+Equal(history.Get(kidsShow), null, "Kids history remains separate");
+File.WriteAllText(historyPath, "invalid json");
+Equal(new WatchHistory(historyPath).Get(sampleShow), null, "Corrupt history does not block playback");
+const string metadataJson = """
+{"id":123,"name":"The Example","url":"https://www.tvmaze.com/shows/123/example","premiered":"2013-01-01","summary":"<p>A show &amp; its story.</p>","genres":["Drama"],"language":"English","status":"Ended","runtime":42,"image":{"original":"https://images.example/poster.jpg"},"rating":{"average":8.7},"network":{"name":"Example network"},"_embedded":{"cast":[{"person":{"name":"An Actor"},"character":{"name":"A Character"}}],"episodes":[{"season":2013,"number":23,"name":"The Finale","summary":"<p>The episode story.</p>","airdate":"2013-05-01","runtime":42,"rating":{"average":9.1}}]}}
+""";
+using (var json = System.Text.Json.JsonDocument.Parse(metadataJson))
+{
+    var info = SeriesMetadataClient.Parse(json.RootElement);
+    Equal(info.Description, "A show & its story.", "Strip markup and decode summary");
+    Equal(info.Cast, "An Actor as A Character", "Cast information");
+    Equal(info.Facts.Contains("8.7 / 10"), true, "Show rating");
+    Equal(info.Episodes.Single().Season, 2013, "Metadata supports year seasons");
+    Equal(info.Episodes.Single().Description, "The episode story.", "Episode descriptions");
+}
+string cachePath = Path.Combine(AppContext.BaseDirectory, "metadata-check-" + Guid.NewGuid());
+var handler = new MetadataHandler(metadataJson);
+using (var metadataClient = new SeriesMetadataClient(cachePath, handler))
+{
+    Equal((await metadataClient.Search("The Example", CancellationToken.None)).Single().Id, 123, "Search results parsed");
+    var info = await metadataClient.Details(123, CancellationToken.None);
+    Equal(info.Poster, "https://images.example/poster.jpg", "Poster returned");
+    Equal((await metadataClient.Details(123, CancellationToken.None)).Cast, info.Cast, "Cached metadata preserved");
+    Equal(handler.Requests, 2, "Cached details avoid extra network request");
+    metadataClient.Remember(sampleShow, 123);
+}
+using (var metadataClient = new SeriesMetadataClient(cachePath, new MetadataHandler(metadataJson)))
+    Equal(metadataClient.SelectedId(sampleShow), 123, "Metadata choice survives restart");
+const string omdbShowJson = """
+{"Title":"The Example","Year":"2013–2015","Rated":"TV-14","Released":"01 Jan 2013","Runtime":"42 min","Genre":"Drama","Director":"N/A","Writer":"A Writer","Actors":"An Actor, Another Actor","Plot":"A complete series description.","Language":"English","Country":"USA","Awards":"One award","Poster":"https://images.example/omdb.jpg","Ratings":[{"Source":"Internet Movie Database","Value":"8.9/10"}],"imdbRating":"8.9","imdbVotes":"12,345","imdbID":"tt1234567","Type":"series","totalSeasons":"3","Response":"True"}
+""";
+const string omdbEpisodeJson = """
+{"Title":"A Year Episode","Released":"12 Nov 2013","Runtime":"43 min","Actors":"Episode Actor","Writer":"Episode Writer","Director":"Episode Director","Plot":"The full episode description.","imdbRating":"9.1","imdbVotes":"500","imdbID":"tt7654321","Type":"episode","seriesID":"tt1234567","Season":"2013","Episode":"23","Response":"True"}
+""";
+using (var doc = System.Text.Json.JsonDocument.Parse(omdbShowJson))
+{
+    var parsed = OmdbMetadataClient.ParseSeries(doc.RootElement);
+    Equal(parsed.ImdbId,"tt1234567","OMDb IMDb identifier");
+    Equal(parsed.Provider,"OMDb","Accurate provider attribution");
+    Equal(parsed.Facts.Contains("IMDb rating: 8.9 / 10"),true,"IMDb rating labeled");
+    Equal(parsed.Facts.Contains("Director: N/A"),false,"Missing values omitted");
+    Equal(parsed.Cast,"An Actor, Another Actor","OMDb series cast");
+}
+using (var doc = System.Text.Json.JsonDocument.Parse(omdbEpisodeJson))
+{
+    var parsed = OmdbMetadataClient.ParseEpisode(doc.RootElement);
+    Equal(parsed.Season,2013,"OMDb year season"); Equal(parsed.Number,23,"OMDb episode number");
+    Equal(parsed.Runtime,"43","OMDb runtime in minutes"); Equal(parsed.RatingSource,"IMDb","Episode rating source");
+    Equal(parsed.Cast,"Episode Actor","OMDb episode cast");
+    Equal(parsed.Facts.Contains("Episode Director"),true,"Episode director retained");
+}
+string omdbCache = Path.Combine(AppContext.BaseDirectory,"omdb-test-"+Guid.NewGuid());
+var omdbHandler = new OmdbHandler(omdbShowJson,omdbEpisodeJson);
+using (var omdb = new OmdbMetadataClient(omdbCache,()=>"test-key-only",omdbHandler))
+{
+    var found = await omdb.Search("The Example",CancellationToken.None);
+    Equal(found.Single().ImdbId,"tt1234567","OMDb series search");
+    var info = await omdb.Details("tt1234567",CancellationToken.None);
+    Equal(info.Description,"A complete series description.","OMDb full plot");
+    var ep = await omdb.Episode(info.ImdbId,2013,23,CancellationToken.None);
+    Equal(ep.Description,"The full episode description.","Individual episode full plot");
+    await omdb.Details("tt1234567",CancellationToken.None); await omdb.Episode(info.ImdbId,2013,23,CancellationToken.None);
+    Equal(omdbHandler.Requests,3,"Show and episode cache avoids repeated API calls");
+    Equal(File.ReadAllText(Path.Combine(omdbCache,"omdb-tt1234567.json")).Contains("test-key-only"),false,"API key excluded from metadata cache");
+    omdb.Remember(sampleShow,"tt1234567");
+    using var combined = new SeriesMetadataClient(Path.Combine(omdbCache,"tvmaze"),new MetadataHandler(metadataJson));
+    combined.UseOmdb(omdb); combined.PreferOmdb = true;
+    Equal((await combined.Search("The Example",CancellationToken.None)).Single().Provider,"OMDb","Configured OMDb preferred");
+}
+using (var omdb = new OmdbMetadataClient(omdbCache,()=>"test-key-only",new OmdbHandler(omdbShowJson,omdbEpisodeJson)))
+    Equal(omdb.SelectedId(sampleShow),"tt1234567","IMDb match persists across runs");
+var noKeyHandler = new OmdbHandler(omdbShowJson,omdbEpisodeJson);
+using (var omdb = new OmdbMetadataClient(omdbCache,()=>"",noKeyHandler))
+{
+    try { await omdb.Search("Example",CancellationToken.None); throw new Exception("Missing key must fail"); }
+    catch (HttpRequestException) { checks++; }
+    Equal(noKeyHandler.Requests,0,"No requests without API key");
+}
+var quotaHandler = new OmdbHandler(omdbShowJson,omdbEpisodeJson) { Error = "Request limit reached!" };
+using (var omdb = new OmdbMetadataClient(omdbCache,()=>"test-key-only",quotaHandler))
+{
+    for (int i=0;i<2;i++) { try { await omdb.Search("Example",CancellationToken.None); throw new Exception("Quota must fail"); } catch (HttpRequestException ex) { Equal(ex.Message.Contains("limit"),true,"Quota error understandable"); } }
+    Equal(quotaHandler.Requests,1,"Stop repeated calls after quota failure");
+}
+using (var omdb = new OmdbMetadataClient(Path.Combine(omdbCache,"mismatch"),()=>"test-key-only",new OmdbHandler(omdbShowJson,omdbEpisodeJson.Replace("tt1234567","tt9999999"))))
+{
+    try { await omdb.Episode("tt1234567",2013,23,CancellationToken.None); throw new Exception("Wrong parent series must fail"); }
+    catch (HttpRequestException) { checks++; }
+}
+using (var omdb = new OmdbMetadataClient(omdbCache,()=>"test-key-only",new OmdbHandler(omdbShowJson,omdbEpisodeJson)))
+using (var freeDefault = new SeriesMetadataClient(Path.Combine(omdbCache,"free-default"),new MetadataHandler(metadataJson)))
+{
+    freeDefault.UseOmdb(omdb);
+    Equal(freeDefault.OmdbConfigured,false,"OMDb is opt-in even with a saved key");
+    Equal((await freeDefault.Search("The Example",CancellationToken.None)).Single().Provider,"TVmaze","Free no-key provider is default");
+}
+string budgetCache = Path.Combine(AppContext.BaseDirectory,"free-budget-"+Guid.NewGuid());
+var budgetHandler = new OmdbHandler(omdbShowJson,omdbEpisodeJson);
+using (var omdb = new OmdbMetadataClient(budgetCache,()=>"fixture-key",budgetHandler,dailyLimit:2))
+{
+    await omdb.Details("tt1234567",CancellationToken.None);
+    await omdb.Episode("tt1234567",2013,23,CancellationToken.None);
+    try { await omdb.Search("Example",CancellationToken.None); throw new Exception("Free allowance must stop requests"); }
+    catch (HttpRequestException ex) { Equal(ex.Message.Contains("allowance"),true,"Daily allowance message"); }
+    Equal(budgetHandler.Requests,2,"Only permitted requests reach provider");
+}
+var restartedBudgetHandler = new OmdbHandler(omdbShowJson,omdbEpisodeJson);
+using (var omdb = new OmdbMetadataClient(budgetCache,()=>"fixture-key",restartedBudgetHandler,dailyLimit:2))
+{
+    try { await omdb.Search("Example",CancellationToken.None); throw new Exception("Restart must preserve allowance"); }
+    catch (HttpRequestException) { checks++; }
+    Equal((await omdb.Details("tt1234567",CancellationToken.None)).Name,"The Example","Cached details usable after allowance exhausted");
+    Equal(restartedBudgetHandler.Requests,0,"Restart does not reset request allowance");
+}
+Equal(MovieCatalog.Lookup("EN | The Example (2020) [1080p]").Title,"The Example","Movie lookup removes provider and quality tags");
+Equal(MovieCatalog.Lookup("EN | The Example (2020) [1080p]").Year,"2020","Movie lookup preserves release year");
+Equal(MovieCatalog.IsExactMatch("The Example (2020)",new MovieMetadata { Name="The Example",Year="2021" }),false,"Remakes require matching year");
+const string movieJson = """
+{"Title":"The Example","Year":"2020","Rated":"PG-13","Released":"02 May 2020","Runtime":"125 min","Genre":"Adventure","Director":"Movie Director","Writer":"Movie Writer","Actors":"Movie Actor","Plot":"A complete movie description.","imdbRating":"8.4","imdbID":"tt2222222","Type":"movie","Response":"True"}
+""";
+string movieCache=Path.Combine(AppContext.BaseDirectory,"movie-check-"+Guid.NewGuid());
+var movieHandler=new OmdbHandler(movieJson,omdbEpisodeJson);
+using(var movieClient=new OmdbMetadataClient(movieCache,()=>"fixture-key",movieHandler))
+{
+    Equal((await movieClient.SearchMovies("The Example (2020)",CancellationToken.None)).Single().ImdbId,"tt2222222","Search movie title and year");
+    var details=await movieClient.MovieDetails("tt2222222",CancellationToken.None);
+    Equal(details.Description,"A complete movie description.","Movie full plot");
+    Equal(details.Facts.Contains("Runtime: 125 min"),true,"Movie runtime displayed");
+    Equal(details.Cast,"Movie Actor","Movie cast displayed");
+    await movieClient.MovieDetails("tt2222222",CancellationToken.None);
+    Equal(movieHandler.Requests,2,"Movie details reuse cache");
+    var movie=new ChannelItem { Name="The Example (2020)",Kind="Movies" };
+    movieClient.RememberMovie(movie,"tt2222222"); Equal(movieClient.SelectedMovieId(movie),"tt2222222","Movie match saved independently of series");
+}
+using(var wrongMovieClient=new OmdbMetadataClient(Path.Combine(movieCache,"mismatch"),()=>"fixture-key",new OmdbHandler(omdbShowJson,omdbEpisodeJson)))
+{
+    try { await wrongMovieClient.MovieDetails("tt1234567",CancellationToken.None); throw new Exception("Series response must not be accepted as a movie"); }
+    catch(HttpRequestException) { checks++; }
+}
+if (args.Contains("--live"))
+{
+    using var live = new SeriesMetadataClient(Path.Combine(AppContext.BaseDirectory, "live-metadata"));
+    var matches = await live.Search("Breaking Bad", CancellationToken.None);
+    var actual = await live.Details(matches.First(m => m.Name == "Breaking Bad").Id, CancellationToken.None);
+    Equal(actual.Description.Length > 0 && actual.Cast.Length > 0 && actual.Episodes.Count > 0 && actual.Poster.StartsWith("https://"), true, "Live TVmaze poster, summary, cast, and episodes returned");
+}
+Console.WriteLine($"Passed {checks} playlist/series/metadata/resume checks.");
+
+internal sealed class MetadataHandler(string json) : HttpMessageHandler
+{
+    public int Requests { get; private set; }
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        Requests++;
+        string data = request.RequestUri!.AbsolutePath.Contains("search") ? "[{\"show\":" + json + "}]" : json;
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(data) });
+    }
+}
+
+internal sealed class OmdbHandler(string show, string episode) : HttpMessageHandler
+{
+    public int Requests { get; private set; }
+    public string Error { get; set; } = "";
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        Requests++;
+        string json = Error.Length > 0 ? System.Text.Json.JsonSerializer.Serialize(new { Response="False", Error }) : request.RequestUri!.Query.Contains("s=") ? "{\"Search\":["+show+"],\"Response\":\"True\"}" : request.RequestUri.Query.Contains("Season=") ? episode : show;
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content=new StringContent(json) });
+    }
+}

@@ -9,6 +9,7 @@ namespace WinFormsApp_IPTVPoC
         static void Main()
         {
             // Initialize application visual styles and settings
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 

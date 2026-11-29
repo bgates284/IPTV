@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net9.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup><Compile Include="../../WinFormsApp_IPTVPoC/DashboardControls.cs" Link="DashboardControls.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/ArtworkCache.cs" Link="ArtworkCache.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/PlaylistParser.cs" Link="PlaylistParser.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/SeriesCatalog.cs" Link="SeriesCatalog.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/SeriesBrowser.cs" Link="SeriesBrowser.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/WatchHistory.cs" Link="WatchHistory.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/SeriesMetadataClient.cs" Link="SeriesMetadataClient.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/OmdbMetadataClient.cs" Link="OmdbMetadataClient.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/AppSettings.cs" Link="AppSettings.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/SettingsForm.cs" Link="SettingsForm.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/MetadataApiKeyStore.cs" Link="MetadataApiKeyStore.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/MovieCatalog.cs" Link="MovieCatalog.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/MovieBrowser.cs" Link="MovieBrowser.cs" /></ItemGroup>
+</Project>

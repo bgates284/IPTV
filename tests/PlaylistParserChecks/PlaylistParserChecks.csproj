@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../WinFormsApp_IPTVPoC/PlaylistParser.cs" Link="PlaylistParser.cs" />
+  <Compile Include="../../WinFormsApp_IPTVPoC/SeriesCatalog.cs" Link="SeriesCatalog.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/WatchHistory.cs" Link="WatchHistory.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/SeriesMetadataClient.cs" Link="SeriesMetadataClient.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/OmdbMetadataClient.cs" Link="OmdbMetadataClient.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/MovieCatalog.cs" Link="MovieCatalog.cs" /></ItemGroup>
+</Project>
