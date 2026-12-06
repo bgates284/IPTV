@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace WinFormsApp_IPTVPoC;
+namespace STREAM;
 
 internal static class PlaylistParser
 {
@@ -45,6 +45,8 @@ internal static class PlaylistParser
 
 public sealed class ChannelItem
 {
+    // Radio cards: country, then the first couple of genre tags.
+    private string RadioSubtitle => string.Join("  ·  ", new[] { Group }.Concat(SourceGroup.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(2)));
     public string Name { get; set; } = "";
     public string Group { get; set; } = "Other";
     public string SourceGroup { get; set; } = "";
@@ -53,15 +55,26 @@ public sealed class ChannelItem
     public string Kind { get; set; } = "Live TV";
     public bool Favorite { get; set; }
     public bool IsKids { get; set; }
+    public bool IsNews { get; set; } // From the free live news directory rather than the user's playlist.
     public string SeriesTitle { get; set; } = "";
     public string EpisodeTitle { get; set; } = "";
     public int? SeasonNumber { get; set; }
     public int? EpisodeNumber { get; set; }
     public List<ChannelItem> Episodes { get; set; } = new();
+    public string StationId { get; set; } = ""; // Radio Browser station id, used to report plays.
     public string ResumeSummary { get; set; } = "";
     public double Progress { get; set; } // 0..1 watched fraction for the card progress bar; 0 hides it.
     public string CardTitle => Episodes.Count == 0 && EpisodeNumber.HasValue ? $"E{EpisodeNumber:00}  ·  {(EpisodeTitle.Length > 0 ? EpisodeTitle : SeriesTitle)}" : Name;
-    public string CardSubtitle => ResumeSummary.Length > 0 ? ResumeSummary : Episodes.Count > 0 ? $"{Episodes.Count} episodes · {Episodes.Where(e => e.SeasonNumber.HasValue).Select(e => e.SeasonNumber).Distinct().Count()} seasons" : Kind == "Series" ? SeriesCatalog.SeasonLabel(SeasonNumber) : Group;
+    private string EpisodeSummary
+    {
+        get
+        {
+            int seasons = Episodes.Where(e => e.SeasonNumber.HasValue).Select(e => e.SeasonNumber).Distinct().Count();
+            string text = Episodes.Count == 1 ? "1 episode" : $"{Episodes.Count} episodes";
+            return seasons == 0 ? text : text + (seasons == 1 ? " · 1 season" : $" · {seasons} seasons");
+        }
+    }
+    public string CardSubtitle => Kind == "Radio" ? RadioSubtitle : IsNews ? (Group == "Featured" ? "Free live news" : Group + "  ·  news") : ResumeSummary.Length > 0 ? ResumeSummary : Episodes.Count > 0 ? EpisodeSummary : Kind == "Series" ? SeriesCatalog.SeasonLabel(SeasonNumber) : Group;
 }
 
 internal static class LibraryFilter

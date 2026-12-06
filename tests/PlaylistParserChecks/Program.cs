@@ -1,4 +1,4 @@
-using WinFormsApp_IPTVPoC;
+using STREAM;
 
 int checks = 0;
 void Equal<T>(T actual, T expected, string description)
@@ -141,6 +141,45 @@ Equal(WatchHistory.FormatTime(3_725_000), "1:02:05", "Long resume time format");
 Equal(WatchHistory.FormatTime(125_000), "2:05", "Short resume time format");
 File.WriteAllText(historyPath, "invalid json");
 Equal(new WatchHistory(historyPath).Get(sampleShow), null, "Corrupt history does not block playback");
+var stations = RadioDirectory.Parse("""
+[{"stationuuid":"a1","name":" Jazz FM ","url":"http://x.example/jazz","url_resolved":"https://x.example/jazz.mp3","favicon":"https://x.example/logo.png","country":"United Kingdom","tags":"jazz,smooth jazz,soul"},
+ {"stationuuid":"a2","name":"Duplicate","url":"https://x.example/jazz.mp3","url_resolved":"","favicon":"data:image/png;base64,AA","country":"","tags":""},
+ {"stationuuid":"a3","name":"Bad","url":"rtsp://x.example/bad","url_resolved":"","favicon":"","country":"France","tags":""}]
+""");
+Equal(stations.Count, 1, "Radio stations: duplicates and non-web streams skipped");
+Equal(stations[0].Url, "https://x.example/jazz.mp3", "Radio prefers resolved stream URL");
+Equal(stations[0].Name, "Jazz FM", "Radio name trimmed");
+Equal(stations[0].CardSubtitle, "United Kingdom  ·  jazz  ·  smooth jazz", "Radio card shows country and genres");
+Equal(stations[0].Kind == "Radio" && stations[0].StationId == "a1", true, "Radio kind and station id kept");
+Equal(LibraryFilter.InView(stations[0], "Live TV"), false, "Radio stays out of Live TV");
+var newsList = NewsDirectory.Parse("""
+#EXTM3U
+#EXTINF:-1 tvg-id="AlJazeera.qa@English" tvg-logo="https://logo.example/aje.png" group-title="News",Al Jazeera English (1080p)
+https://other.example/aje.m3u8
+#EXTINF:-1 tvg-id="Local24.de@SD" tvg-logo="https://logo.example/l24.png" group-title="News",Local 24, Evening (720p)
+https://local.example/live.m3u8
+#EXTINF:-1 tvg-id="FoxNewsChannel.us@SD" group-title="News",Fox News Channel (1080p)
+https://cdn.example/fox.m3u8
+#EXTINF:-1 tvg-id="Some.us@SD" group-title="News",Some News (720p)
+https://freem3u.xyz/api/live/play.m3u8?vid=1
+#EXTINF:-1 tvg-id="Blocked.za@SD" group-title="News",Blocked News (720p) [Geo-blocked]
+https://ok.example/blocked.m3u8
+#EXTINF:-1 tvg-id="Opt.fr@SD" group-title="News",Needs Options
+#EXTVLCOPT:http-user-agent=Mozilla
+https://ok.example/opt.m3u8
+#EXTINF:-1 tvg-id="" group-title="News",No Country
+https://ok.example/none.m3u8
+""");
+var featuredCount = NewsDirectory.FeaturedOnly().Count;
+Equal(newsList.Count, featuredCount + 2, "News: paid networks, re-stream hosts, geo-blocked and option-only feeds skipped");
+Equal(newsList[0].Name == "CBS News 24/7" && newsList[0].Group == NewsDirectory.Featured, true, "News: featured channels come first");
+Equal(newsList.First(n => n.Name == "Al Jazeera English").ArtworkUrl, "https://logo.example/aje.png", "News: featured channel takes the catalogue logo by id");
+Equal(newsList.First(n => n.Name == "Al Jazeera English").Url.Contains("getaj.net"), true, "News: featured channel keeps its official URL");
+var local = newsList.First(n => n.Name == "Local 24, Evening");
+Equal(local.Group, "Germany", "News: country from tvg-id, name keeps commas and drops quality");
+Equal(local.CardSubtitle, "Germany  ·  news", "News card subtitle shows country");
+Equal(newsList.Last().Group, "Worldwide", "News: missing country is Worldwide");
+Equal(LibraryFilter.InView(local, "Live TV") && local.IsNews, true, "News channels are Live TV items");
 const string metadataJson = """
 {"id":123,"name":"The Example","url":"https://www.tvmaze.com/shows/123/example","premiered":"2013-01-01","summary":"<p>A show &amp; its story.</p>","genres":["Drama"],"language":"English","status":"Ended","runtime":42,"image":{"original":"https://images.example/poster.jpg"},"rating":{"average":8.7},"network":{"name":"Example network"},"_embedded":{"cast":[{"person":{"name":"An Actor"},"character":{"name":"A Character"}}],"episodes":[{"season":2013,"number":23,"name":"The Finale","summary":"<p>The episode story.</p>","airdate":"2013-05-01","runtime":42,"rating":{"average":9.1}}]}}
 """;
@@ -149,6 +188,9 @@ using (var json = System.Text.Json.JsonDocument.Parse(metadataJson))
     var info = SeriesMetadataClient.Parse(json.RootElement);
     Equal(info.Description, "A show & its story.", "Strip markup and decode summary");
     Equal(info.Cast, "An Actor as A Character", "Cast information");
+    Equal(info.CastMembers.Single().Character, "A Character", "Cast members parsed for headshot strip");
+    Equal(CastMember.FromText("An Actor, Another Actor").Select(m => m.Name).Last(), "Another Actor", "OMDb cast names split");
+    Equal(CastMember.FromText("An Actor as A Character\nN/A").Single().Character, "A Character", "Cast text roles kept, N/A dropped");
     Equal(info.Facts.Contains("8.7 / 10"), true, "Show rating");
     Equal(info.Episodes.Single().Season, 2013, "Metadata supports year seasons");
     Equal(info.Episodes.Single().Description, "The episode story.", "Episode descriptions");

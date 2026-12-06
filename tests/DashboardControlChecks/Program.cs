@@ -1,5 +1,5 @@
 using System.Reflection;
-using WinFormsApp_IPTVPoC;
+using STREAM;
 
 internal static class Program
 {
@@ -8,7 +8,7 @@ internal static class Program
     {
         Application.EnableVisualStyles();
         var assembly = typeof(ChannelItem).Assembly;
-        Control Make(string type) => (Control)Activator.CreateInstance(assembly.GetType("WinFormsApp_IPTVPoC." + type)!, true)!;
+        Control Make(string type) => (Control)Activator.CreateInstance(assembly.GetType("STREAM." + type)!, true)!;
         object? Call(object target, string method, params object[] args) => target.GetType().GetMethod(method, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(target, args);
         int checks = 0;
         void Check(bool condition, string message) { if (!condition) throw new Exception(message); checks++; }
@@ -219,9 +219,10 @@ internal static class Program
             using var movieClient=new OmdbMetadataClient(Path.Combine(AppContext.BaseDirectory,"ui-movie-"+Guid.NewGuid()),()=>"fixture-key",new UiOmdbHandler(movies:true));
             movieBrowser.Configure(movieClient); movieBrowser.ShowMovie(movie);
             var movieDeadline=DateTime.UtcNow.AddSeconds(5);
-            var movieStatus=(Label)movieBrowser.GetType().GetField("status",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(movieBrowser)!;
-            while(!movieStatus.Text.StartsWith("OMDb movie information") && DateTime.UtcNow<movieDeadline) { Application.DoEvents(); Thread.Sleep(5); }
-            Check(movieStatus.Text.StartsWith("OMDb movie information"),"Movie metadata loads through configured client");
+            var movieOverview=(TitleOverview)movieBrowser.GetType().GetField("overview",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(movieBrowser)!;
+            var movieDescription=(Label)typeof(TitleOverview).GetField("description",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(movieOverview)!;
+            while(movieDescription.Text.StartsWith("Loading") && DateTime.UtcNow<movieDeadline) { Application.DoEvents(); Thread.Sleep(5); }
+            Check(!movieDescription.Text.StartsWith("Loading") && movieDescription.Text != "No description available.","Movie metadata loads through configured client");
             Check(moviePlays==0,"Opening movie details and loading metadata never autoplays");
             Call(movieBrowser,"ApplyMetadata",new MovieMetadata { Name="The Example",Year="2020",Description="A sweeping adventure following an unlikely group of travelers on their journey home.",Cast="Example Actor as Alex, Another Actor as Morgan",Facts="IMDb rating: 8.4 / 10\nGenres: Adventure, Drama\nRuntime: 125 min\nReleased: 02 May 2020\nDirector: Example Director\nCertificate: PG-13" });
             var favoriteButton=(ModernButton)movieBrowser.GetType().GetField("favorite",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(movieBrowser)!;

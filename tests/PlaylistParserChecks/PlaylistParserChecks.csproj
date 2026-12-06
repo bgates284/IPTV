@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../WinFormsApp_IPTVPoC/PlaylistParser.cs" Link="PlaylistParser.cs" />
-  <Compile Include="../../WinFormsApp_IPTVPoC/SeriesCatalog.cs" Link="SeriesCatalog.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/WatchHistory.cs" Link="WatchHistory.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/SeriesMetadataClient.cs" Link="SeriesMetadataClient.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/OmdbMetadataClient.cs" Link="OmdbMetadataClient.cs" /><Compile Include="../../WinFormsApp_IPTVPoC/MovieCatalog.cs" Link="MovieCatalog.cs" /></ItemGroup>
+    <Compile Include="../../STREAM/PlaylistParser.cs" Link="PlaylistParser.cs" />
+  <Compile Include="../../STREAM/SeriesCatalog.cs" Link="SeriesCatalog.cs" /><Compile Include="../../STREAM/WatchHistory.cs" Link="WatchHistory.cs" /><Compile Include="../../STREAM/SeriesMetadataClient.cs" Link="SeriesMetadataClient.cs" /><Compile Include="../../STREAM/OmdbMetadataClient.cs" Link="OmdbMetadataClient.cs" /><Compile Include="../../STREAM/MovieCatalog.cs" Link="MovieCatalog.cs" /><Compile Include="../../STREAM/RadioDirectory.cs" Link="RadioDirectory.cs" /><Compile Include="../../STREAM/NewsDirectory.cs" Link="NewsDirectory.cs" /></ItemGroup>
 </Project>

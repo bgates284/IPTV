@@ -1,4 +1,4 @@
-namespace WinFormsApp_IPTVPoC;
+namespace STREAM;
 
 // Accessed on the UI thread. Only the download/decode runs in the background.
 internal sealed class ArtworkCache : IDisposable

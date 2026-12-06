@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace WinFormsApp_IPTVPoC;
+namespace STREAM;
 
 internal static class SeriesCatalog
 {

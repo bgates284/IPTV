@@ -1,11 +1,10 @@
-namespace WinFormsApp_IPTVPoC;
+namespace STREAM;
 
 internal sealed class MovieBrowser : BufferedPanel
 {
-    private readonly Label title = new() { Dock=DockStyle.Top, Height=70, ForeColor=Color.White, Font=new Font("Segoe UI",26,FontStyle.Bold), AutoEllipsis=true, UseMnemonic=false };
-    private readonly Label status = new() { Dock=DockStyle.Bottom, Height=30, ForeColor=Theme.Muted, AutoEllipsis=true };
-    private readonly PosterView poster = new() { Text="MOVIE", Dock=DockStyle.Left, Width=320 };
-    private readonly MetadataTable information = new();
+    private readonly TitleOverview overview=new() { Dock=DockStyle.Fill };
+    // Status line for loading, match prompts, and errors; hidden once details load.
+    private readonly Label status = new() { Dock=DockStyle.Bottom, Height=30, ForeColor=Theme.Muted, AutoEllipsis=true, Visible=false };
     private readonly ModernButton resume = new() { Text="▶  Resume", Active=true, Width=220, Visible=false };
     private readonly ModernButton watch = new() { Text="▶  Watch movie", Active=true, Width=170 };
     private WatchHistory? history;
@@ -36,9 +35,6 @@ internal sealed class MovieBrowser : BufferedPanel
             if(match!=null && movie!=null && client!=null && request!=null)
             { client.RememberMovie(movie,match.ImdbId); await LoadDetails(match.ImdbId,request.Token,++version); }
         };
-        var body=new BufferedPanel { Dock=DockStyle.Fill, Padding=new Padding(12,16,12,12) };
-        var copy=new BufferedPanel { Dock=DockStyle.Fill, Padding=new Padding(24,0,0,0) };
-        var actions=new FlowLayoutPanel { Dock=DockStyle.Bottom, Height=96, Padding=new Padding(0,8,0,0) };
         watch.Click+=(_,_)=> { if(movie!=null) PlayRequested?.Invoke(movie); };
         resume.Click+=(_,_)=>
         {
@@ -47,20 +43,16 @@ internal sealed class MovieBrowser : BufferedPanel
             if(target.Item!=null) ResumeRequested?.Invoke(target.Item,target.Position);
         };
         favorite.Click+=(_,_)=> { if(movie!=null) { FavoriteRequested?.Invoke(movie); RefreshFavorite(); } };
-        actions.Controls.Add(resume); actions.Controls.Add(watch); actions.Controls.Add(favorite);
-        // Poster scales with the window so the details page stays usable when the app is snapped or small.
-        body.Resize+=(_,_)=>poster.Width=Math.Clamp(body.Width*30/100,140,340);
-        copy.Controls.Add(information); copy.Controls.Add(actions); copy.Controls.Add(title);
-        body.Controls.Add(copy); body.Controls.Add(poster);
-        var attribution=new LinkLabel { Text="Movie metadata: OMDb · CC BY-NC 4.0", Dock=DockStyle.Bottom, Height=28, LinkColor=Theme.Accent };
-        attribution.LinkClicked+=(_,_)=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://www.omdbapi.com/") { UseShellExecute=true });
-        Controls.Add(body); Controls.Add(status); Controls.Add(attribution); Controls.Add(header);
+        overview.Poster.Text="MOVIE"; overview.AddActions(favorite, resume, watch);
+        status.TextChanged+=(_,_)=>status.Visible=status.Text.Length>0;
+        Controls.Add(overview); Controls.Add(status); Controls.Add(header);
     }
-    public void Configure(OmdbMetadataClient metadataClient, WatchHistory? watchHistory=null) { client=metadataClient; history=watchHistory; }
+    // Headshots come from TVmaze people search, since OMDb lists cast names only.
+    public void Configure(OmdbMetadataClient metadataClient, WatchHistory? watchHistory=null, SeriesMetadataClient? people=null) { client=metadataClient; history=watchHistory; overview.Cast.SetPhotoLookup(people==null ? null : people.PersonPhoto); }
     public void ShowMovie(ChannelItem selected)
     {
-        movie=selected; title.Text=selected.Name; poster.ResetUrl(selected.ArtworkUrl);
-        information.ShowMessage("Movie details are loading. You can add this movie to Favorites or choose Watch at any time.");
+        movie=selected; overview.Title.Text=selected.Name; overview.Poster.ResetUrl(selected.ArtworkUrl); overview.ShowCast(Array.Empty<CastMember>()); overview.SetFacts(Array.Empty<string>());
+        overview.SetDescription("Loading description…"); status.Text="";
         matches.Clear(); matchPicker.Visible=false; RefreshFavorite(); RefreshProgress(); BeginLoad(selected,false);
     }
     public void RefreshProgress()
@@ -83,7 +75,7 @@ internal sealed class MovieBrowser : BufferedPanel
         request?.Cancel(); request?.Dispose(); request=new CancellationTokenSource(); int current=++version;
         if(client?.IsConfigured!=true)
         {
-            information.ShowMessage("No movie description is available yet.\n\nYou can watch this movie or add it to Favorites. A free OMDb key in Settings enables descriptions, cast, ratings, and other movie information.");
+            overview.SetDescription("No movie description is available yet.\n\nYou can watch this movie or add it to Favorites. A free OMDb key in Settings enables descriptions, cast, ratings, and other movie information.");
             status.Text="Playlist artwork and playback are available."; return;
         }
         status.Text="Loading movie information…"; _=FindMovie(selected,force,request.Token,current);
@@ -102,12 +94,12 @@ internal sealed class MovieBrowser : BufferedPanel
             else
             {
                 status.Text=matches.Count>0 ? "Choose the matching movie above. Watch and Favorites are available." : "No movie match found. Watch and Favorites are available.";
-                information.ShowMessage(matches.Count>0 ? "Select the matching movie above to see its description, cast, rating, and other details." : "No movie description was found. You can still watch this movie or add it to Favorites.");
+                overview.SetDescription(matches.Count>0 ? "Select the matching movie above to see its description, cast, rating, and other details." : "No movie description was found. You can still watch this movie or add it to Favorites.");
             }
         }
         catch(OperationCanceledException) { if(!token.IsCancellationRequested && current==version) status.Text="Movie lookup timed out. Playback remains available."; }
         catch(Exception ex) when(ex is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException)
-        { if(!token.IsCancellationRequested && current==version) { status.Text="Movie metadata unavailable. Watch and Favorites are available."; information.ShowMessage("No movie description could be loaded. You can still watch this movie or add it to Favorites."); } }
+        { if(!token.IsCancellationRequested && current==version) { status.Text="Movie metadata unavailable. Watch and Favorites are available."; overview.SetDescription("No movie description could be loaded. You can still watch this movie or add it to Favorites."); } }
     }
     private async Task LoadDetails(string id,CancellationToken token,int current)
     {
@@ -117,14 +109,18 @@ internal sealed class MovieBrowser : BufferedPanel
         }
         catch(OperationCanceledException) { if(!token.IsCancellationRequested && current==version) status.Text="Movie information timed out. Playback remains available."; }
         catch(Exception ex) when(ex is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException)
-        { if(!token.IsCancellationRequested && current==version) { status.Text="Movie information unavailable. Playback remains available."; information.ShowMessage("You can watch this movie or add it to Favorites while metadata is unavailable."); } }
+        { if(!token.IsCancellationRequested && current==version) { status.Text="Movie information unavailable. Playback remains available."; overview.SetDescription("You can watch this movie or add it to Favorites while metadata is unavailable."); } }
     }
     private void ApplyMetadata(MovieMetadata result)
     {
-        title.Text=result.Name+(result.Year.Length>0 ? " ("+result.Year+")" : "");
-        information.ShowMetadata(result.Description, result.Facts, result.Cast);
-        if(result.Poster.Length>0) poster.SetUrl(result.Poster);
-        status.Text="OMDb movie information · Choose Watch when ready.";
+        overview.Title.Text=result.Name+(result.Year.Length>0 ? " ("+result.Year+")" : "");
+        overview.SetDescription(result.Description.Length>0 ? result.Description : "No description available.");
+        string Fact(string label)=>TitleOverview.Fact(result.Facts,label);
+        string rating=Fact("IMDb rating");
+        overview.SetFacts(new[] { Fact("Genres").Replace(", ","  ·  "), string.Join("  ·  ",new[] { Fact("Certificate"),Fact("Runtime") }.Where(v=>v.Length>0)), Fact("Released"), rating.Length>0 ? "★  "+rating : "" });
+        overview.ShowCast(CastMember.FromText(result.Cast));
+        if(result.Poster.Length>0) overview.Poster.SetUrl(result.Poster);
+        status.Text="";
     }
     protected override void Dispose(bool disposing) { if(disposing) { request?.Cancel(); request?.Dispose(); } base.Dispose(disposing); }
 }

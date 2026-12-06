@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace WinFormsApp_IPTVPoC;
+namespace STREAM;
 
 internal static class MetadataApiKeyStore
 {

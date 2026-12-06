@@ -1,65 +1,164 @@
 using System.Drawing.Drawing2D;
 
-namespace WinFormsApp_IPTVPoC;
-
-internal static class Theme
-{
-    public static readonly Color Background = ColorTranslator.FromHtml("#0F111A");
-    public static readonly Color Surface = ColorTranslator.FromHtml("#181B28");
-    public static readonly Color Muted = ColorTranslator.FromHtml("#8C92AC");
-    public static readonly Color Accent = ColorTranslator.FromHtml("#00F2FE");
-    public static GraphicsPath Round(RectangleF r, float radius = 14)
-    {
-        var p = new GraphicsPath();
-        if (r.Width <= 0 || r.Height <= 0) return p;
-        float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
-        p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right-d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right-d, r.Bottom-d, d, d, 0, 90); p.AddArc(r.X, r.Bottom-d, d, d, 90, 90); p.CloseFigure(); return p;
-    }
-}
+namespace STREAM;
 
 internal class BufferedPanel : Panel
 {
     public BufferedPanel() { DoubleBuffered = true; ResizeRedraw = true; }
 }
 
-internal sealed class MetadataTable : DataGridView
+// Shown in place of the video surface while a radio station plays: logo, name, country and genres.
+internal sealed class RadioArtView : Control
 {
-    public MetadataTable()
+    private readonly ArtworkCache logos = new(360, 360, 32);
+    private string logo = "", title = "", line = "";
+    private readonly Font titleFont = new("Segoe UI", 20, FontStyle.Bold), lineFont = new("Segoe UI", 10.5f), initialsFont = new("Segoe UI", 44, FontStyle.Bold);
+    public RadioArtView()
     {
-        Dock = DockStyle.Fill; ReadOnly = true; TabStop = true;
-        AccessibleName = "Title information";
-        AllowUserToAddRows = AllowUserToDeleteRows = AllowUserToResizeRows = false;
-        RowHeadersVisible = false; AutoGenerateColumns = false;
-        BackgroundColor = Theme.Background; BorderStyle = BorderStyle.None;
-        // Header height follows the (DPI-scaled) font; a fixed height clipped "Information" / "Details" at 150%.
-        EnableHeadersVisualStyles = false;
-        ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-        ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Surface, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 10, FontStyle.Bold) };
-        DefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Background, ForeColor = Color.White, SelectionBackColor = Color.FromArgb(28,54,67), SelectionForeColor = Color.White, WrapMode = DataGridViewTriState.True, Padding = new Padding(10), Font = new Font("Segoe UI", 10) };
-        AlternatingRowsDefaultCellStyle.BackColor = Theme.Surface;
-        CellBorderStyle = DataGridViewCellBorderStyle.None;
-        ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
-        AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
-        Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Information", Width = 210, MinimumWidth = 100, SortMode = DataGridViewColumnSortMode.NotSortable });
-        Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Details", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, MinimumWidth = 120, SortMode = DataGridViewColumnSortMode.NotSortable });
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        BackColor = Color.Black; Visible = false;
+        logos.Changed += () => { if (!IsDisposed) Invalidate(); };
     }
-    public void ShowMessage(string message) { Rows.Clear(); Rows.Add("Status", message); ClearSelection(); }
-    public void ShowMetadata(string description, string facts, string cast)
+    public void ShowStation(ChannelItem station) { logo = station.ArtworkUrl; title = station.Name; line = "LIVE RADIO  ·  " + station.CardSubtitle; Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e)
     {
-        Rows.Clear();
-        Rows.Add("Description", string.IsNullOrWhiteSpace(description) ? "Not available" : description);
-        foreach (string line in facts.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        base.OnPaint(e);
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        float k = DeviceDpi / 96f;
+        int size = (int)Math.Min(Math.Min(Width, Height) * 0.45f, 280 * k);
+        if (size < 40) return;
+        var box = new Rectangle((Width - size) / 2, Math.Max((int)(8 * k), Height / 2 - size / 2 - (int)(44 * k)), size, size);
+        using (var path = Theme.Round(box, 18 * k)) using (var fill = new SolidBrush(Theme.Surface)) g.FillPath(fill, path);
+        var image = logos.Get(logo);
+        if (image != null)
         {
-            int separator = line.IndexOf(':');
-            string label = separator > 0 ? line[..separator].Trim() : "Information";
-            string value = separator > 0 ? line[(separator+1)..].Trim() : line;
-            if (label.Equals("Internet Movie Database", StringComparison.OrdinalIgnoreCase) && facts.Contains("IMDb rating:", StringComparison.OrdinalIgnoreCase)) continue;
-            if (label.Equals("IMDb rating", StringComparison.OrdinalIgnoreCase)) label = "IMDb rating — Internet Movie Database";
-            Rows.Add(label, value);
+            float scale = Math.Min((size - 32 * k) / image.Width, (size - 32 * k) / image.Height);
+            int w = (int)(image.Width * scale), h = (int)(image.Height * scale);
+            g.DrawImage(image, new Rectangle(box.X + (size - w) / 2, box.Y + (size - h) / 2, w, h));
         }
-        Rows.Add("Cast", string.IsNullOrWhiteSpace(cast) ? "Not available" : cast);
-        ClearSelection();
+        else
+        {
+            string initials = string.Concat(title.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(p => char.ToUpperInvariant(p[0])));
+            TextRenderer.DrawText(g, initials.Length > 0 ? initials : "♫", initialsFont, box, Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+        TextRenderer.DrawText(g, title, titleFont, new Rectangle(0, box.Bottom + (int)(18 * k), Width, (int)(40 * k)), Theme.Text, flags);
+        TextRenderer.DrawText(g, line, lineFont, new Rectangle(0, box.Bottom + (int)(60 * k), Width, (int)(26 * k)), Theme.Muted, flags);
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { logos.Dispose(); titleFont.Dispose(); lineFont.Dispose(); initialsFont.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
+
+// Headshot cards (photo, actor, character) wrapped into the space under the details; the wheel scrolls.
+internal sealed class CastStrip : Control
+{
+    private readonly ArtworkCache photos = new(200, 260, 96);
+    private readonly ToolTip tip = new();
+    private List<CastMember> members = new();
+    private CancellationTokenSource? lookups;
+    private int scroll, hovered = -1;
+    private Func<string, CancellationToken, Task<string>>? photoLookup;
+    private readonly Font nameFont = new("Segoe UI", 9, FontStyle.Bold), roleFont = new("Segoe UI", 8.5f), headerFont = new("Segoe UI", 9, FontStyle.Bold);
+    public CastStrip()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        BackColor = Theme.Background; ForeColor = Theme.Text; Visible = false; AccessibleName = "Cast";
+        photos.Changed += () => { if (!IsDisposed) Invalidate(); };
+    }
+    public bool HasCast => members.Count > 0;
+    public void SetPhotoLookup(Func<string, CancellationToken, Task<string>>? lookup) => photoLookup = lookup;
+    public void ShowCast(IEnumerable<CastMember> cast)
+    {
+        lookups?.Cancel(); lookups?.Dispose(); lookups = null;
+        members = cast.Select(m => new CastMember { Name = m.Name, Character = m.Character, Photo = m.Photo }).ToList();
+        scroll = 0; hovered = -1; Visible = members.Count > 0; Invalidate();
+        if (photoLookup != null && members.Any(m => m.Photo.Length == 0)) { lookups = new CancellationTokenSource(); _ = FindPhotos(members, lookups.Token); }
+    }
+    private async Task FindPhotos(List<CastMember> list, CancellationToken token)
+    {
+        // One at a time, top-billed first, to stay well inside the free API's rate limit.
+        foreach (var member in list.Where(m => m.Photo.Length == 0).Take(24).ToList())
+        {
+            try { member.Photo = await photoLookup!(member.Name, token); }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException) { }
+            if (token.IsCancellationRequested || IsDisposed) return;
+            Invalidate();
+        }
+    }
+    private float K => DeviceDpi / 96f;
+    private int CardWidth => (int)(104*K);
+    private int PhotoHeight => (int)(138*K);
+    private int CardHeight => PhotoHeight + (int)(46*K);
+    private int Gap => (int)(14*K);
+    private int HeaderHeight => (int)(32*K);
+    private int Columns => Math.Max(1, (ClientSize.Width + Gap) / (CardWidth + Gap));
+    private int ContentHeight => HeaderHeight + (members.Count + Columns - 1) / Columns * (CardHeight + Gap);
+    /// <summary>Height that shows the header and one full row of cards.</summary>
+    public int MinimumUsefulHeight => HeaderHeight + CardHeight + Gap;
+    private Rectangle CardBounds(int i) => new(i % Columns * (CardWidth + Gap), HeaderHeight + i / Columns * (CardHeight + Gap) - scroll, CardWidth, CardHeight);
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        TextRenderer.DrawText(g, "CAST" + (members.Count > Columns && ContentHeight > ClientSize.Height ? "   ·   scroll for more" : ""), headerFont, new Point(0, (int)(4*K) - scroll), Theme.Muted);
+        for (int i = 0; i < members.Count; i++)
+        {
+            var card = CardBounds(i);
+            if (card.Bottom < 0) continue; if (card.Top > ClientSize.Height) break;
+            var member = members[i]; var photoRect = new Rectangle(card.X, card.Y, card.Width, PhotoHeight);
+            using (var path = Theme.Round(photoRect, 10*K))
+            {
+                var image = photos.Get(member.Photo);
+                using (var fill = new SolidBrush(Theme.Surface)) g.FillPath(fill, path);
+                if (image != null)
+                {
+                    // Cover-crop: fill the frame and trim the excess from the image's centre.
+                    float scale = Math.Max((float)photoRect.Width / image.Width, (float)photoRect.Height / image.Height);
+                    float w = photoRect.Width / scale, h = photoRect.Height / scale;
+                    var state = g.Save(); g.SetClip(path);
+                    g.DrawImage(image, photoRect, new RectangleF((image.Width - w) / 2, Math.Max(0, (image.Height - h) / 3), w, h), GraphicsUnit.Pixel);
+                    g.Restore(state);
+                }
+                else
+                {
+                    string initials = string.Concat(member.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(p => char.ToUpperInvariant(p[0])));
+                    using var initialsFont = new Font("Segoe UI", 18, FontStyle.Bold);
+                    TextRenderer.DrawText(g, initials, initialsFont, photoRect, Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+                if (i == hovered) using (var pen = new Pen(Theme.Accent, Math.Max(1, 2*K))) g.DrawPath(pen, path);
+            }
+            var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+            TextRenderer.DrawText(g, member.Name, nameFont, new Rectangle(card.X - (int)(4*K), photoRect.Bottom + (int)(5*K), card.Width + (int)(8*K), (int)(20*K)), Theme.Text, flags);
+            if (member.Character.Length > 0)
+                TextRenderer.DrawText(g, member.Character, roleFont, new Rectangle(card.X - (int)(4*K), photoRect.Bottom + (int)(24*K), card.Width + (int)(8*K), (int)(18*K)), Theme.Muted, flags);
+        }
+    }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        int max = Math.Max(0, ContentHeight - ClientSize.Height);
+        int next = Math.Clamp(scroll - Math.Sign(e.Delta) * (CardHeight + Gap) / 2, 0, max);
+        if (next != scroll) { scroll = next; Invalidate(); }
+        if (e is HandledMouseEventArgs handled) handled.Handled = true;
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int index = Enumerable.Range(0, members.Count).FirstOrDefault(i => CardBounds(i).Contains(e.Location), -1);
+        if (index == hovered) return;
+        hovered = index; Invalidate();
+        tip.SetToolTip(this, index < 0 ? null : members[index].Character.Length > 0 ? $"{members[index].Name} as {members[index].Character}" : members[index].Name);
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hovered >= 0) { hovered = -1; Invalidate(); } }
+    protected override void OnResize(EventArgs e) { base.OnResize(e); scroll = Math.Clamp(scroll, 0, Math.Max(0, ContentHeight - ClientSize.Height)); }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { lookups?.Cancel(); lookups?.Dispose(); photos.Dispose(); tip.Dispose(); nameFont.Dispose(); roleFont.Dispose(); headerFont.Dispose(); }
+        base.Dispose(disposing);
     }
 }
 
@@ -90,39 +189,52 @@ internal class ModernButton : Control, IButtonControl
         base.OnKeyUp(e);
     }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     private bool active;
     [System.ComponentModel.DefaultValue(false)]
     public bool Active { get => active; set { if (active != value) { active = value; Invalidate(); } } }
     private bool hover;
     private Bitmap? surface;
-    private (Size Size, int Dpi, bool Active, bool Hover, bool Focus, bool Enabled, Color Background, Color HoverColor)? surfaceKey;
-    protected virtual Color HoverFill => Color.FromArgb(40, 45, 63);
+    private (Size Size, int Dpi, bool Active, bool Hover, bool Focus, bool Enabled, Color Background, Color HoverColor, int Version)? surfaceKey;
+    protected virtual Color HoverFill => Theme.Hover;
     public ModernButton()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         SetStyle(ControlStyles.Selectable | ControlStyles.StandardClick, true);
         SetStyle(ControlStyles.StandardDoubleClick, false);
         TabStop = true; AccessibleRole = AccessibleRole.PushButton;
-        BackColor = Color.FromArgb(29,34,49); ForeColor = Color.White; Cursor = Cursors.Hand;
+        BackColor = Theme.Raised; ForeColor = Theme.Text; Cursor = Cursors.Hand;
         Font = new Font("Segoe UI", 10); Size = new Size(140, 42);
         MouseEnter += (_, _) => { hover = true; Invalidate(); };
         MouseLeave += (_, _) => { hover = false; Invalidate(); };
     }
     // Keep the HWND rectangular: a Region would clip away partially transparent edge pixels.
     protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(Parent?.BackColor ?? Theme.Background);
+    /// <summary>Set when focus arrives by arrow keys, so the focus outline shows even if Windows hides keyboard cues; a click clears it.</summary>
+    [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool KeyboardFocus { get; set; }
+    private bool FocusCue => Focused && (ShowFocusCues || KeyboardFocus);
+    protected override void OnMouseDown(MouseEventArgs e) { KeyboardFocus = false; base.OnMouseDown(e); }
+    protected override void OnLostFocus(EventArgs e) { KeyboardFocus = false; base.OnLostFocus(e); Invalidate(); }
     protected override void OnPaint(PaintEventArgs e)
     {
         if (Width < 2 || Height < 2) return;
-        var key = (ClientSize, DeviceDpi, Active, hover, Focused && ShowFocusCues, Enabled, BackColor, HoverFill);
+        var key = (ClientSize, DeviceDpi, Active, hover, FocusCue, Enabled, BackColor, HoverFill, Theme.Version);
         if (surface == null || surfaceKey != key)
         {
             surface?.Dispose();
-            Color fill = Active ? Color.FromArgb(28, 54, 67) : (hover || (Focused && ShowFocusCues)) && Enabled ? HoverFill : BackColor;
+            Color fill = Active ? Theme.ActiveFill : (hover || (FocusCue)) && Enabled ? HoverFill : BackColor;
             surface = RenderSurface(ClientSize, DeviceDpi / 96f, fill);
             surfaceKey = key;
         }
         e.Graphics.DrawImageUnscaled(surface, Point.Empty);
+        // Keyboard focus gets an outline so it shows even on the active (already highlighted) button.
+        if (FocusCue && Enabled)
+        {
+            float k = DeviceDpi / 96f, inset = 1.5f * k;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var ring = Theme.Round(new RectangleF(inset, inset, Width - 2 * inset - 1, Height - 2 * inset - 1), 11 * k);
+            using var pen = new Pen(Color.FromArgb(200, Theme.Accent), 1.5f * k); e.Graphics.DrawPath(pen, ring);
+        }
         PaintContent(e);
     }
     protected virtual void PaintContent(PaintEventArgs e) => TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle,
@@ -181,7 +293,7 @@ internal class ModernButton : Control, IButtonControl
     protected override void Dispose(bool disposing) { if (disposing) surface?.Dispose(); base.Dispose(disposing); }
 }
 
-internal enum WindowControlKind { Minimize, Maximize, Restore, Close }
+internal enum WindowControlKind { Minimize, Maximize, Restore, Close, Themes }
 internal sealed class WindowControlButton : ModernButton
 {
     private WindowControlKind kind;
@@ -189,7 +301,7 @@ internal sealed class WindowControlButton : ModernButton
     public WindowControlKind Kind
     {
         get => kind;
-        set { kind = value; AccessibleName = value + " window"; Invalidate(); }
+        set { kind = value; AccessibleName = value == WindowControlKind.Themes ? "Themes" : value + " window"; Invalidate(); }
     }
     protected override Color HoverFill => Kind == WindowControlKind.Close ? Color.FromArgb(185, 30, 45) : base.HoverFill;
     public WindowControlButton()
@@ -200,8 +312,8 @@ internal sealed class WindowControlButton : ModernButton
     }
     protected override void PaintContent(PaintEventArgs e)
     {
-        string icon = Kind switch { WindowControlKind.Minimize => "\uE921", WindowControlKind.Maximize => "\uE922", WindowControlKind.Restore => "\uE923", _ => "\uE8BB" };
-        TextRenderer.DrawText(e.Graphics, icon, Font, ClientRectangle, Enabled ? Color.White : Theme.Muted,
+        string icon = Kind switch { WindowControlKind.Minimize => "\uE921", WindowControlKind.Maximize => "\uE922", WindowControlKind.Restore => "\uE923", WindowControlKind.Themes => "", _ => "\uE8BB" };
+        TextRenderer.DrawText(e.Graphics, icon, Font, ClientRectangle, Enabled ? Theme.Text : Theme.Muted,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
     }
 }
@@ -221,6 +333,8 @@ internal sealed class ChannelGrid : Control
     private readonly System.Windows.Forms.Timer animation = new() { Interval = 16 };
     public event Action<ChannelItem>? PlayRequested;
     public event Action<ChannelItem>? FavoriteRequested;
+    /// <summary>Left pressed on the first column (or an empty grid): the host moves focus to its menu.</summary>
+    public event Action? LeftEdgeReached;
     public ChannelGrid()
     {
         DoubleBuffered = true; BackColor = Theme.Background; TabStop = true;
@@ -252,6 +366,9 @@ internal sealed class ChannelGrid : Control
     private int RowHeight => CardHeight + S(16);
     public void SetItems(IEnumerable<ChannelItem> source)
     { items = source.ToList(); selected = -1; hover = -1; scroll.SetValue(0); UpdateExtent(); }
+    /// <summary>Replaces the cards but keeps the scroll position (used when more channels arrive in the background).</summary>
+    public void RefreshItems(IEnumerable<ChannelItem> source)
+    { int at = scroll.Value; items = source.ToList(); selected = Math.Min(selected, items.Count-1); hover = -1; UpdateExtent(); scroll.SetValue(at); Invalidate(); }
     private void UpdateExtent() { scroll.Configure(((items.Count+Columns-1)/Columns)*RowHeight+S(12), ClientSize.Height); Invalidate(); }
     protected override void Dispose(bool disposing) { if (disposing) { animation.Dispose(); artwork.Dispose(); } base.Dispose(disposing); }
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -286,7 +403,9 @@ internal sealed class ChannelGrid : Control
     protected override bool IsInputKey(Keys keyData) => keyData is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.PageUp or Keys.PageDown or Keys.Home or Keys.End || base.IsInputKey(keyData);
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        base.OnKeyDown(e); if (items.Count == 0) return;
+        base.OnKeyDown(e);
+        if (e.KeyCode == Keys.Left && (items.Count == 0 || selected < 0 || selected % Columns == 0)) { LeftEdgeReached?.Invoke(); e.Handled = true; return; }
+        if (items.Count == 0) return;
         int delta = e.KeyCode switch { Keys.Right => 1, Keys.Left => -1, Keys.Down => Columns, Keys.Up => -Columns, _ => 0 };
         if (delta != 0) { selected = Math.Clamp(selected < 0 ? 0 : selected+delta, 0, items.Count-1); int rowTop = selected/Columns*RowHeight;
             if (rowTop < scroll.Value) scroll.SetValue(rowTop);
@@ -317,12 +436,12 @@ internal sealed class ChannelGrid : Control
             using var path = Theme.Round(r); using var bg = new SolidBrush(Theme.Surface); g.FillPath(bg, path);
             var art = new Rectangle(r.X+S(8), r.Y+S(8), r.Width-S(16), artHeight);
             int hue = (int)((uint)StringComparer.Ordinal.GetHashCode(c.Group)%65);
-            using var gradient = new LinearGradientBrush(art, Color.FromArgb(28, 48+hue, 70+hue), Color.FromArgb(25, 29, 47), 25f);
+            using var gradient = new LinearGradientBrush(art, Theme.Mix(Theme.Surface, Theme.Accent, 0.08f + hue/650f), Theme.ArtEnd, 25f);
             using var artPath = Theme.Round(art, 9); g.FillPath(gradient, artPath);
-            string initials = string.Concat(c.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => w[0]));
+            string initials = c.Kind == "Folder" ? c.Name.ToUpperInvariant() : string.Concat(c.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => w[0]));
             var image = artwork.Get(c.ArtworkUrl);
             if (image == null)
-                TextRenderer.DrawText(g, initials, artFont, art, Color.FromArgb(195, 231, 239), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                TextRenderer.DrawText(g, initials, artFont, art, Theme.Initials, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             else
             {
                 float scale = Math.Min((art.Width-12f)/image.Width, (art.Height-10f)/image.Height);
@@ -331,7 +450,7 @@ internal sealed class ChannelGrid : Control
                 g.DrawImage(image, new Rectangle(art.X+(art.Width-width)/2, art.Y+(art.Height-height)/2, width, height));
                 g.Restore(state);
             }
-            string badge = c.Favorite ? "★" : c.Episodes.Count > 0 ? "SERIES" : c.Kind == "Live TV" ? "LIVE" : "VOD";
+            string badge = c.Kind == "Folder" ? "OPEN  ›" : c.Favorite ? "★" : c.Episodes.Count > 0 ? "SERIES" : c.Kind == "Live TV" ? "LIVE" : c.Kind == "Radio" ? "RADIO" : "VOD";
             var badgeBox = new Rectangle(art.Right-S(70), art.Y+S(6), S(64), S(24));
             using (var badgePath = Theme.Round(badgeBox, 7)) using (var badgeFill = new SolidBrush(Color.FromArgb(170, 15, 17, 26))) g.FillPath(badgeFill, badgePath);
             TextRenderer.DrawText(g, badge, c.Favorite ? titleFont : badgeFont, badgeBox, Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
@@ -342,7 +461,7 @@ internal sealed class ChannelGrid : Control
                 var done = track with { Width = Math.Max(S(5), (int)(track.Width*Math.Clamp(c.Progress, 0, 1))) };
                 using var donePath = Theme.Round(done, 2.5f); using var doneFill = new SolidBrush(Theme.Accent); g.FillPath(doneFill, donePath);
             }
-            TextRenderer.DrawText(g, c.CardTitle, titleFont, new Rectangle(r.X+S(12), art.Bottom+S(10), r.Width-S(24), S(32)), Color.White, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, c.CardTitle, titleFont, new Rectangle(r.X+S(12), art.Bottom+S(10), r.Width-S(24), S(32)), Theme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             TextRenderer.DrawText(g, c.CardSubtitle, subtitleFont, new Rectangle(r.X+S(12), art.Bottom+S(44), r.Width-S(24), S(26)), c.ResumeSummary.StartsWith("Resume") ? Theme.Accent : Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             if (i == hover || i == selected) { using var border = new Pen(Theme.Accent, 1.5f); g.DrawPath(border, path); }
         }
@@ -355,7 +474,7 @@ internal sealed class CategoryPicker : ModernButton
     private readonly RoundedCategoryMenu menu = new();
     private readonly ListBox options = new()
     {
-        BorderStyle = BorderStyle.None, BackColor = Theme.Surface, ForeColor = Color.White,
+        BorderStyle = BorderStyle.None, BackColor = Theme.Surface, ForeColor = Theme.Text,
         DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 38, IntegralHeight = false,
         Font = new Font("Segoe UI", 10), Dock = DockStyle.Fill
     };
@@ -381,9 +500,9 @@ internal sealed class CategoryPicker : ModernButton
             var row = Rectangle.Inflate(e.Bounds, -2, -2);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using var path = Theme.Round(row, 8);
-            using var fill = new SolidBrush(selected ? Color.FromArgb(28, 54, 67) : Theme.Surface);
+            using var fill = new SolidBrush(selected ? Theme.ActiveFill : Theme.Surface);
             e.Graphics.FillPath(fill, path);
-            TextRenderer.DrawText(e.Graphics, options.Items[e.Index].ToString(), options.Font, Rectangle.Inflate(row, -10, 0), selected ? Theme.Accent : Color.White, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(e.Graphics, options.Items[e.Index].ToString(), options.Font, Rectangle.Inflate(row, -10, 0), selected ? Theme.Accent : Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         };
         void Choose()
         {
@@ -408,7 +527,10 @@ internal sealed class CategoryPicker : ModernButton
         if (!options.Items.Cast<string>().Contains(choice)) return;
         selectedCategory = choice; Text = choice + "  ▾";
     }
-    public void SetCategories(IEnumerable<string> categories) => SetChoices(categories.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), "All categories");
+    // "New Releases" is pinned right under "All categories"; the rest are alphabetical.
+    public void SetCategories(IEnumerable<string> categories) => SetChoices(categories
+        .OrderBy(x => x.Trim().StartsWith("New Release", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+        .ThenBy(x => x, StringComparer.OrdinalIgnoreCase), "All categories");
     public void SetChoices(IEnumerable<string> choices, string firstChoice)
     {
         var values = new[] { firstChoice }.Concat(choices.Distinct(StringComparer.OrdinalIgnoreCase)).ToArray();
@@ -512,10 +634,10 @@ internal sealed class RoundedScrollBar : Control
     {
         base.OnPaint(e); e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var track = Theme.Round(Track, 3);
-        using var trackBrush = new SolidBrush(Color.FromArgb(27, 32, 47));
+        using var trackBrush = new SolidBrush(Theme.Track);
         e.Graphics.FillPath(trackBrush, track);
         using var thumb = Theme.Round(Thumb, 5);
-        using var thumbBrush = new SolidBrush(hover || dragging ? Theme.Accent : Color.FromArgb(58, 133, 148));
+        using var thumbBrush = new SolidBrush(hover || dragging ? Theme.Accent : Theme.Thumb);
         e.Graphics.FillPath(thumbBrush, thumb);
     }
 }
@@ -528,8 +650,8 @@ internal sealed class RoundedInputPanel : BufferedPanel
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var path = Theme.Round(new Rectangle(1, 1, Width-3, Height-3), 10);
-        using var fill = new SolidBrush(Color.FromArgb(17, 21, 33));
-        using var border = new Pen(Color.FromArgb(51, 59, 82));
+        using var fill = new SolidBrush(Theme.Input);
+        using var border = new Pen(Theme.Border);
         e.Graphics.FillPath(fill,path); e.Graphics.DrawPath(border,path);
     }
 }

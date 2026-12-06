@@ -1,7 +1,7 @@
 using System;
 using System.Windows.Forms;
 
-namespace WinFormsApp_IPTVPoC
+namespace STREAM
 {
     internal static class Program
     {

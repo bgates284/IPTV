@@ -2,7 +2,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace WinFormsApp_IPTVPoC;
+namespace STREAM;
 
 internal sealed class EpisodeMetadata
 {
@@ -18,6 +18,17 @@ internal sealed class EpisodeMetadata
     public string RatingSource { get; set; } = "TVmaze";
     public DateTime CachedUtc { get; set; }
 }
+internal sealed class CastMember
+{
+    public string Name { get; set; } = "";
+    public string Character { get; set; } = "";
+    public string Photo { get; set; } = "";
+    // OMDb and older caches only have text: "A, B" or "A as X\nB as Y".
+    public static List<CastMember> FromText(string cast) => cast
+        .Split(new[] { '\n', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(part => { int at = part.IndexOf(" as ", StringComparison.Ordinal); return at > 0 ? new CastMember { Name = part[..at].Trim(), Character = part[(at+4)..].Trim() } : new CastMember { Name = part }; })
+        .Where(m => m.Name.Length > 0 && !m.Name.Equals("N/A", StringComparison.OrdinalIgnoreCase)).ToList();
+}
 internal sealed class SeriesMetadata
 {
     public string Provider { get; set; } = "TVmaze";
@@ -30,6 +41,7 @@ internal sealed class SeriesMetadata
     public string Description { get; set; } = "";
     public string Facts { get; set; } = "";
     public string Cast { get; set; } = "";
+    public List<CastMember> CastMembers { get; set; } = new();
     public List<EpisodeMetadata> Episodes { get; set; } = new();
     public DateTime CachedUtc { get; set; }
     public string MatchLabel => $"{Name} ({Premiered}) · {(ImdbId.Length > 0 ? ImdbId : "#"+Id)}";
@@ -88,7 +100,9 @@ internal sealed class SeriesMetadataClient : IDisposable
         string path = Path.Combine(cacheFolder, $"tvmaze-{id}.json"); SeriesMetadata? cached = null;
         try { if (File.Exists(path)) cached = JsonSerializer.Deserialize<SeriesMetadata>(await File.ReadAllTextAsync(path, token)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
-        if (cached != null && cached.CachedUtc > DateTime.UtcNow.AddDays(-7)) return cached;
+        // Caches written before headshots were stored are refreshed once so the cast strip gets photos.
+        bool lacksPhotos = cached != null && cached.Cast.Length > 0 && cached.CastMembers.Count == 0;
+        if (cached != null && cached.CachedUtc > DateTime.UtcNow.AddDays(-7) && !lacksPhotos) return cached;
         try
         {
             using var doc = await Get($"shows/{id}?embed[]=cast&embed[]=episodes", token);
@@ -129,11 +143,41 @@ internal sealed class SeriesMetadataClient : IDisposable
         result.Facts = string.Join("\n", facts);
         if (show.TryGetProperty("_embedded", out var embedded))
         {
-            if (embedded.TryGetProperty("cast",out var cast)) result.Cast = string.Join("\n",cast.EnumerateArray().Select(c => Text(c.GetProperty("person"),"name") + " as " + Text(c.GetProperty("character"),"name")));
+            if (embedded.TryGetProperty("cast",out var cast))
+            {
+                result.Cast = string.Join("\n",cast.EnumerateArray().Select(c => Text(c.GetProperty("person"),"name") + " as " + Text(c.GetProperty("character"),"name")));
+                result.CastMembers = cast.EnumerateArray().Select(c => new CastMember { Name = Text(c.GetProperty("person"),"name"), Character = Text(c.GetProperty("character"),"name"), Photo = ImageUrl(c.GetProperty("person")) }).Where(m => m.Name.Length > 0).ToList();
+            }
             if (embedded.TryGetProperty("episodes",out var episodes))
                 foreach (var e in episodes.EnumerateArray()) result.Episodes.Add(new EpisodeMetadata { Season = e.GetProperty("season").GetInt32(), Number = e.TryGetProperty("number",out var number) && number.ValueKind == JsonValueKind.Number ? number.GetInt32() : null, Name=Text(e,"name"), Description=Plain(Text(e,"summary")), AirDate=Text(e,"airdate"), Runtime=Text(e,"runtime"), Rating=e.TryGetProperty("rating",out var er) ? Text(er,"average") : "" });
         }
         return result;
+    }
+    private static string ImageUrl(JsonElement item) => item.TryGetProperty("image", out var image) && image.ValueKind == JsonValueKind.Object ? (Text(image,"medium") is { Length: > 0 } medium ? medium : Text(image,"original")) : "";
+
+    // Headshots for names without one (OMDb gives names only), from TVmaze's free people search.
+    // Results, including "no photo", are cached so each actor is looked up once.
+    private Dictionary<string, string>? people;
+    private string PeoplePath => Path.Combine(cacheFolder, "people.json");
+    private static string PersonKey(string name) => Regex.Replace(name, @"[^\p{L}\p{N}]", "").ToUpperInvariant();
+    public async Task<string> PersonPhoto(string name, CancellationToken token)
+    {
+        if (people == null)
+        {
+            try { people = File.Exists(PeoplePath) ? JsonSerializer.Deserialize<Dictionary<string, string>>(await File.ReadAllTextAsync(PeoplePath, token)) : null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+            people ??= new();
+        }
+        string key = PersonKey(name);
+        if (key.Length == 0) return "";
+        if (people.TryGetValue(key, out var known)) return known;
+        using var doc = await Get("search/people?q=" + Uri.EscapeDataString(name), token);
+        string url = doc.RootElement.EnumerateArray().Select(r => r.GetProperty("person"))
+            .Where(p => PersonKey(Text(p,"name")) == key).Select(ImageUrl).FirstOrDefault(u => u.Length > 0) ?? "";
+        people[key] = url;
+        try { Directory.CreateDirectory(cacheFolder); await File.WriteAllTextAsync(PeoplePath, JsonSerializer.Serialize(people), CancellationToken.None); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return url;
     }
     public void Dispose() => http.Dispose();
 }

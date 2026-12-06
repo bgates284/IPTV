@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace WinFormsApp_IPTVPoC;
+namespace STREAM;
 
 internal sealed class WatchProgress
 {

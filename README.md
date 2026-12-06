@@ -4,7 +4,7 @@ The application uses a code-first layout; no designer file or additional UI pack
 
 ## Run
 
-Install the .NET 9 SDK on Windows, then run `dotnet run --project WinFormsApp_IPTVPoC`. The default public M3U loads on first launch. Open Settings to add HTTP/HTTPS sources, select the active source, and save. Availability of individual streams depends on their provider.
+Install the .NET 9 SDK on Windows, then run `dotnet run --project STREAM`. The default public M3U loads on first launch. Open Settings to add HTTP/HTTPS sources, select the active source, and save. Availability of individual streams depends on their provider.
 
 ## Source layout
 
