@@ -1,0 +1,688 @@
+// STREAM for the web — the dashboard (MainForm in the desktop app): sections, library filters, shelves,
+// favorites, playback, resume, Radio, News, YouTube and Games.
+import * as catalog from "./catalog.js";
+import { CardGrid, DEFAULT_EMPTY, Picker } from "./grid.js";
+import { Player } from "./player.js";
+import { STYLES, STYLE_NAMES, Visualizer } from "./visualizer.js";
+import { Details } from "./details.js";
+import { GAMES, GameRunner, best, drawPreview, submit } from "./games.js";
+import { openSettings, openThemes } from "./dialogs.js";
+import * as dirs from "./directories.js";
+import * as theme from "./theme.js";
+import { fetchJson, fetchText, hasServer, imageUrl } from "./net.js";
+import { load, loadSettings, save, saveSettings } from "./store.js";
+import { importDesktop, importOnFirstRun } from "./desktop-import.js";
+
+const $ = (id) => document.getElementById(id);
+const NAV = [["Live TV", "◉"], ["Movies", "▶"], ["Series", "▤"], ["Radio", "♫"], ["Kids", "☺"], ["Favorites", "★"], ["YouTube", "▷"], ["Games", "◆"], ["Settings", "⚙"]];
+const SHELF_ALL = "All", SHELF_RECENT = "Recently watched", SHELF_FAVORITES = "Favorites";
+const FAV_ALL = "All", FAV_MOVIES = "Movies", FAV_SHOWS = "Shows", FAV_LIVE = "Live & Radio";
+const PHONE_MORE = ["Kids", "YouTube", "Games", "Settings"]; // behind "More" on phones
+const RADIO_DEFAULT_COUNTRY = "The United States Of America"; // Radio Browser's name for the US
+
+// ---- State ----------------------------------------------------------------------------------------------
+let settings = loadSettings();
+const history = new catalog.WatchHistory(() => load("watch-history", {}), (entries) => save("watch-history", entries));
+let channels = [];
+let view = "Live TV", shelf = SHELF_ALL, favoriteKind = FAV_ALL;
+let newsChannels = dirs.featuredNews(), newsLoaded = false, newsLoading = false, inNews = false, newsDefault = false;
+const newsFolder = catalog.newItem({ name: "News", kind: "Folder", group: "Free live news channels" });
+let radioPopular = [], radioFavorites = dirs.loadRadioFavorites(), radioResults = [], radioResultsQuery = "";
+let radioLoaded = false, radioLoading = false, radioCountryDefault = false, radioRequest = null;
+let current = null, endedRecorded = false, nextHistorySave = 0, loadVersion = 0, server = false;
+const lifetime = new AbortController();
+
+// ---- Components -----------------------------------------------------------------------------------------
+theme.apply(theme.find(settings.themeName, settings.customThemes));
+const grid = new CardGrid($("grid"), {
+  onPlay: selectCard, onLeftEdge: focusMenu,
+  // A long press gives no other sign it worked, so say what changed.
+  onFavorite: (item, byTouch) => { toggleFavorite(item); if (byTouch && item.kind !== "Folder") toast(item.favorite ? `★  Added ${item.name} to Favorites` : `Removed ${item.name} from Favorites`); },
+});
+const categories = new Picker($("categories"), { onChange: () => applyFilters() });
+const player = new Player($("video"), { audio: $("radio-audio"), onChange: () => updatePlaybackUI() });
+const visuals = new Visualizer($("visuals"), $("radio-audio"));
+const details = new Details($("details"), {
+  history, settings: () => settings,
+  onBack: closeDetails, onPlay: (item) => startPlayback(item, 0), onResume: startPlayback, onFavorite: toggleFavorite,
+});
+const games = new GameRunner($("game-canvas"));
+let pageGame = null; // a game shown in #game-frame (one with a page of its own) while it is open
+const search = $("search");
+const isFavorite = (c) => settings.favorites.has(c.url) || (c.kind === "Series" && settings.favorites.has(seriesFavoriteKey(c)));
+const seriesFavoriteKey = (c) => "series:" + catalog.seriesKey(c);
+for (const c of newsChannels) c.favorite = isFavorite(c);
+
+function setStatus(text) { $("status").textContent = text; $("status").title = text; }
+function toast(text) { const t = $("toast"); t.textContent = text; t.hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.hidden = true; }, 4500); }
+function persist() { if (!saveSettings(settings)) setStatus("Unable to save preferences"); }
+
+// ---- Navigation -----------------------------------------------------------------------------------------
+const navButtons = new Map();
+for (const [name, icon] of NAV) {
+  const b = document.createElement("button");
+  b.className = "nav-button" + (PHONE_MORE.includes(name) ? " secondary" : ""); b.title = name; b.setAttribute("aria-label", name);
+  b.innerHTML = `<span class="icon"></span><span class="label"></span>`;
+  b.querySelector(".icon").textContent = icon; b.querySelector(".label").textContent = name;
+  b.addEventListener("click", () => name === "Settings" ? showSettings() : switchView(name));
+  navButtons.set(name, b); $("nav").append(b);
+}
+
+// Phones: the tab bar holds five sections plus More, which opens a sheet with the rest (and Themes).
+const moreButton = document.createElement("button");
+moreButton.className = "nav-button more"; moreButton.title = "More"; moreButton.setAttribute("aria-label", "More");
+moreButton.innerHTML = `<span class="icon">⋯</span><span class="label">More</span>`;
+$("nav").append(moreButton);
+const moreMenu = document.createElement("div"); moreMenu.id = "more-menu"; moreMenu.hidden = true; document.body.append(moreMenu);
+for (const name of [...PHONE_MORE, "Themes"]) {
+  const item = document.createElement("button"); item.className = "btn";
+  item.textContent = (name === "Themes" ? "◐" : NAV.find(([n]) => n === name)[1]) + "   " + name;
+  item.addEventListener("click", () => { moreMenu.hidden = true; if (name === "Themes") openThemes(settings, persist); else navButtons.get(name).click(); });
+  moreMenu.append(item);
+}
+moreButton.addEventListener("click", (e) => { e.stopPropagation(); moreMenu.hidden = !moreMenu.hidden; });
+document.addEventListener("pointerdown", (e) => { if (!moreMenu.hidden && !moreMenu.contains(e.target) && !moreButton.contains(e.target)) moreMenu.hidden = true; });
+
+function switchView(name) {
+  closeDetails();
+  if (games.game || pageGame) showGamesMenu();
+  view = name; shelf = SHELF_ALL; inNews = false;
+  $("heading").textContent = name;
+  for (const [n, b] of navButtons) b.classList.toggle("active", n === name);
+  moreButton.classList.toggle("active", PHONE_MORE.includes(name));
+  $("library-view").hidden = name === "YouTube" || name === "Games";
+  $("youtube-view").hidden = name !== "YouTube";
+  $("games-view").hidden = name !== "Games";
+  if (name === "Games") renderGamesMenu();
+  if (name === "YouTube") renderYouTubeRecent();
+  if (name === "Radio") { radioCountryDefault = true; loadRadio(); }
+  if (search.value) search.value = "";
+  categories.selectChoice("All categories");
+  updateShelfHeader();
+  showLibrary(); applyFilters();
+}
+
+const toggleDefs = {
+  shelves: [[SHELF_ALL, "All"], [SHELF_RECENT, "⟲  Recently watched"], [SHELF_FAVORITES, "★  Favorites"]],
+  favorites: [[FAV_ALL, "All"], [FAV_MOVIES, "▶  Movies"], [FAV_SHOWS, "▤  Shows"], [FAV_LIVE, "◉  Live & Radio"]],
+};
+const shelvesVisible = () => view === "Movies" || view === "Series";
+function updateShelfHeader() {
+  const box = $("toggles"); box.replaceChildren();
+  const add = (label, active, onClick) => { const b = document.createElement("button"); b.className = "btn" + (active ? " active" : ""); b.textContent = label; b.addEventListener("click", onClick); box.append(b); };
+  if (shelvesVisible()) for (const [name, label] of toggleDefs.shelves) add(label, name === shelf, () => { shelf = name; updateShelfHeader(); applyFilters(); grid.el.focus(); });
+  if (view === "Favorites") for (const [name, label] of toggleDefs.favorites) add(label, name === favoriteKind, () => { favoriteKind = name; updateShelfHeader(); applyFilters(); grid.el.focus(); });
+  if (view === "Live TV" && inNews) add("‹  Live TV", false, exitNews);
+
+  if (view === "Live TV" && inNews) grid.emptyMessage = newsLoading ? "Loading news channels…" : "No news channels match. Try another name or country.";
+  else if (view === "Radio") grid.emptyMessage = radioLoading ? "Loading radio stations…" : search.value.trim() ? "No stations found. Try a station name, a genre such as jazz, or a city." : "Radio stations are unavailable right now. Check your connection and open Radio again.";
+  else if (view === "Favorites") {
+    const kind = { [FAV_MOVIES]: "movies", [FAV_SHOWS]: "shows", [FAV_LIVE]: "channels or stations" }[favoriteKind] ?? "items";
+    grid.emptyMessage = `No favorite ${kind} yet. Right-click a card, or use Add to Favorites on its details page.`;
+  } else {
+    const noun = view === "Movies" ? "movies" : "shows";
+    grid.emptyMessage = !shelvesVisible() || shelf === SHELF_ALL ? (channels.length ? DEFAULT_EMPTY : loadVersion ? "Loading your playlist…" : DEFAULT_EMPTY)
+      : shelf === SHELF_RECENT ? `No recently watched ${noun} yet. Anything you start watching appears here, even after closing the browser.`
+        : `No favorite ${noun} yet. Right-click a card, or use Add to Favorites on its details page.`;
+  }
+}
+
+// ---- Library filtering ----------------------------------------------------------------------------------
+function applyFilters(keepScroll = false) {
+  grid.posterMode = view === "Movies" || view === "Series" || (view === "Favorites" && (favoriteKind === FAV_MOVIES || favoriteKind === FAV_SHOWS));
+  grid.server = server;
+  if (view === "Radio") return applyRadioFilters(keepScroll);
+  if (view === "Live TV" && inNews) return applyNewsFilters(keepScroll);
+  if (view === "YouTube" || view === "Games") return;
+  const seen = new Set();
+  const source = view === "Favorites" ? [...channels, ...radioFavorites, ...newsChannels].filter((c) => !seen.has(c.url) && seen.add(c.url)) : [...channels, ...radioFavorites];
+  let items = source.filter((c) => catalog.inView(c, view));
+  if (view === "Favorites" && favoriteKind !== FAV_ALL)
+    items = items.filter((c) => favoriteKind === FAV_MOVIES ? c.kind === "Movies" : favoriteKind === FAV_SHOWS ? c.kind === "Series" : c.kind === "Live TV" || c.kind === "Radio");
+  categories.setCategories(items.map((c) => c.group));
+  const category = categories.selected, text = search.value.trim();
+  const filtered = items.filter((c) => category === "All categories" || c.group.toLowerCase() === category.toLowerCase());
+  const cards = catalog.cards(filtered, text);
+  const watched = new Map();
+  for (const card of cards) { const at = annotateProgress(card); if (at) watched.set(card, at); }
+  const last = (c) => watched.get(c) ?? 0;
+  let shown = !shelvesVisible() || shelf === SHELF_ALL ? stableSort(cards, (a, b) => (b.episodes ? last(b) : 0) - (a.episodes ? last(a) : 0))
+    : shelf === SHELF_RECENT ? cards.filter((c) => watched.has(c)).sort((a, b) => last(b) - last(a))
+      : cards.filter((c) => c.favorite || c.episodes?.some((e) => e.favorite));
+  if (view === "Live TV") {
+    // The News folder leads Live TV; a search also finds news channels by name.
+    if (text) { const urls = new Set(cards.map((c) => c.url)); shown = shown.concat(newsChannels.filter((c) => !urls.has(c.url) && c.name.toLowerCase().includes(text.toLowerCase()))); }
+    if (category === "All categories" && (!text || "news".includes(text.toLowerCase()))) { newsFolder.group = `${newsChannels.length.toLocaleString()} free live news channels`; shown = [newsFolder, ...shown]; }
+  }
+  grid.setItems(shown, keepScroll);
+}
+const stableSort = (list, cmp) => list.map((v, i) => [v, i]).sort((a, b) => cmp(a[0], b[0]) || a[1] - b[1]).map(([v]) => v);
+
+/** Sets the card's resume label and progress bar; returns when it was last watched (or 0). */
+function annotateProgress(card) {
+  card.resumeSummary = ""; card.progress = 0;
+  if (!catalog.tracksHistory(card)) return 0;
+  const progress = history.get(card);
+  if (!progress) return 0;
+  const target = catalog.resumeTarget(card, progress);
+  if (card.kind === "Movies") {
+    if (target.item) {
+      card.resumeSummary = progress.durationMs > 0 ? `Resume · ${catalog.formatTime(progress.durationMs - progress.positionMs)} left` : `Resume · ${catalog.formatTime(progress.positionMs)}`;
+      card.progress = progress.durationMs > 0 ? progress.positionMs / progress.durationMs : 0;
+    } else if (progress.completed) card.resumeSummary = "Watched";
+  } else if (target.item) {
+    card.resumeSummary = `Resume · S${target.item.seasonNumber ?? "?"} E${target.item.episodeNumber ?? "?"}`;
+    if (target.position > 0 && progress.durationMs > 0) card.progress = target.position / progress.durationMs;
+  } else if (progress.completed) card.resumeSummary = "Series completed";
+  return progress.updated;
+}
+
+function selectCard(card) {
+  // Recently watched is for picking up quickly: a click resumes immediately instead of opening details.
+  if (shelvesVisible() && shelf === SHELF_RECENT) {
+    const target = catalog.resumeTarget(card, history.get(card));
+    if (target.item) { startPlayback(target.item, target.position); return; }
+  }
+  if (card.kind === "Folder") { enterNews(); return; }
+  if (card.kind === "Movies") { details.showMovie(card); showDetails(); return; }
+  if (card.episodes) { details.showSeries(card); showDetails(); return; }
+  startPlayback(card, 0);
+}
+function showDetails() { details.server = server; $("library-view").hidden = true; pushLayer("details"); }
+function closeDetails() {
+  if (!details.visible) return;
+  closeLayer("details");
+  details.hide();
+  $("library-view").hidden = view === "YouTube" || view === "Games";
+  if (!$("library-view").hidden) grid.el.focus();
+}
+
+// ---- News -----------------------------------------------------------------------------------------------
+function enterNews() {
+  inNews = true; newsDefault = true; $("heading").textContent = "News"; pushLayer("news");
+  if (search.value) search.value = "";
+  updateShelfHeader(); loadNews(); applyFilters(); grid.el.focus();
+}
+function exitNews() {
+  inNews = false; $("heading").textContent = view; closeLayer("news");
+  if (search.value) search.value = "";
+  categories.selectChoice("All categories");
+  updateShelfHeader(); applyFilters(); grid.el.focus();
+}
+async function loadNews() {
+  if (newsLoaded || newsLoading) return;
+  newsLoading = true; if (inNews) updateShelfHeader();
+  try {
+    const loaded = await dirs.loadNews(lifetime.signal);
+    for (const c of loaded) c.favorite = isFavorite(c);
+    newsChannels = loaded; newsLoaded = true;
+  } catch { if (inNews) setStatus("Worldwide news list unavailable • featured channels shown"); }
+  finally { newsLoading = false; if (view === "Live TV" || view === "Favorites") { updateShelfHeader(); applyFilters(true); } }
+}
+function applyNewsFilters(keepScroll) {
+  const text = search.value.trim().toLowerCase();
+  const pool = newsChannels.filter((c) => !text || c.name.toLowerCase().includes(text) || c.group.toLowerCase().includes(text));
+  const groups = [...new Set(pool.map((c) => c.group))].sort((a, b) => (a === dirs.FEATURED ? 0 : 1) - (b === dirs.FEATURED ? 0 : 1) || a.localeCompare(b));
+  categories.setChoices(groups, "All categories");
+  if (newsDefault) { categories.selectChoice(dirs.FEATURED); newsDefault = false; }
+  const country = categories.selected;
+  grid.setItems(pool.filter((c) => country === "All categories" || c.group.toLowerCase() === country.toLowerCase()), keepScroll);
+}
+
+// ---- Radio ----------------------------------------------------------------------------------------------
+async function loadRadio() {
+  if (radioLoaded || radioLoading) return;
+  radioLoading = true; updateShelfHeader(); setStatus("Loading radio stations…");
+  try {
+    const stations = await dirs.popularStations(lifetime.signal);
+    markFavorites(stations); radioPopular = stations; radioLoaded = true;
+    setStatus(`●  Radio: ${stations.length.toLocaleString()} popular stations`);
+  } catch { setStatus("Radio directory unavailable • open Radio to retry"); }
+  finally { radioLoading = false; if (view === "Radio") { updateShelfHeader(); applyFilters(); } }
+}
+async function searchRadio() {
+  const text = search.value.trim();
+  if (text && text.toLowerCase() === radioResultsQuery.toLowerCase()) return;
+  radioRequest?.abort(); radioRequest = null;
+  if (text.length < 2) { radioResultsQuery = ""; radioResults = []; return; }
+  const request = radioRequest = new AbortController();
+  setStatus("Searching all radio stations…");
+  try {
+    const found = await dirs.searchStations(text, request.signal);
+    if (request.signal.aborted) return;
+    markFavorites(found); radioResults = found; radioResultsQuery = text;
+    setStatus(`●  Radio: ${found.length.toLocaleString()} stations for “${text}”`);
+    if (view === "Radio") { updateShelfHeader(); applyFilters(); }
+  } catch { if (!request.signal.aborted) setStatus("Radio search unavailable • showing matching popular stations"); }
+}
+const markFavorites = (stations) => { for (const s of stations) s.favorite = settings.favorites.has(s.url); };
+function applyRadioFilters(keepScroll) {
+  const text = search.value.trim(), lower = text.toLowerCase();
+  let pool;
+  if (text.length >= 2 && lower === radioResultsQuery.toLowerCase()) pool = radioResults;
+  else {
+    const seen = new Set();
+    pool = [...radioFavorites, ...radioPopular].filter((s) => !seen.has(s.url) && seen.add(s.url));
+    if (text) pool = pool.filter((s) => s.name.toLowerCase().includes(lower) || s.sourceGroup.toLowerCase().includes(lower) || s.group.toLowerCase().includes(lower));
+  }
+  categories.setCategories(pool.map((s) => s.group));
+  if (radioCountryDefault && pool.length) {
+    const us = pool.map((s) => s.group).find((g) => g.toLowerCase() === RADIO_DEFAULT_COUNTRY.toLowerCase() || g.toLowerCase() === "united states");
+    if (us) categories.selectChoice(us);
+    radioCountryDefault = false;
+  }
+  const country = categories.selected;
+  grid.setItems(pool.filter((s) => country === "All categories" || s.group.toLowerCase() === country.toLowerCase()), keepScroll);
+}
+
+// ---- Favorites ------------------------------------------------------------------------------------------
+// A favorited series is stored by show, so episodes added to the playlist later stay in Favorites.
+function toggleFavorite(c) {
+  if (!c || c.kind === "Folder" || c.kind === "YouTube") return;
+  const isSeries = !!c.episodes;
+  const targets = isSeries ? c.episodes : [c];
+  const state = isSeries ? !(c.favorite || targets.every((t) => t.favorite)) : !targets.every((t) => t.favorite);
+  if (isSeries) state ? settings.favorites.add(seriesFavoriteKey(c)) : settings.favorites.delete(seriesFavoriteKey(c));
+  const urls = new Set(targets.map((t) => t.url));
+  for (const url of urls) state ? settings.favorites.add(url) : settings.favorites.delete(url);
+  const key = isSeries ? catalog.seriesKey(c) : null;
+  for (const item of channels) if (urls.has(item.url) || (isSeries && item.kind === "Series" && catalog.seriesKey(item) === key)) item.favorite = state;
+  for (const item of targets) item.favorite = state;
+  for (const item of [...radioPopular, ...radioResults, ...radioFavorites, ...newsChannels]) if (urls.has(item.url)) item.favorite = state;
+  if (c.kind === "Radio") {
+    radioFavorites = radioFavorites.filter((s) => !urls.has(s.url));
+    if (state) radioFavorites.unshift(c);
+    if (!dirs.saveRadioFavorites(radioFavorites)) setStatus("Unable to save radio favorites");
+  }
+  c.favorite = state;
+  if (current && urls.has(current.url)) current.favorite = state;
+  updateFavoriteButton();
+  persist(); details.refreshFavorite();
+  if (!$("library-view").hidden) applyFilters(true);
+}
+
+// ---- Playback -------------------------------------------------------------------------------------------
+function startPlayback(item, resumeMs) {
+  captureProgress();
+  stopYouTube();
+  endedRecorded = false; nextHistorySave = Date.now() + 10000;
+  current = item;
+  $("now-playing").textContent = item.name;
+  const isRadio = item.kind === "Radio";
+  $("radio-art").hidden = !isRadio; $("video").hidden = isRadio;
+  if (isRadio) { showRadioArt(item); dirs.countClick(item.stationId); }
+  showPlayback();
+  player.server = server;
+  player.setVolume(settings.volume / 100);
+  // Visuals need the sound routed through Web Audio, which a browser only starts on a click: this is one.
+  player.visuals = isRadio && settings.visuals !== "off"; if (player.visuals) visuals.ensureAudio();
+  player.play(item.url, { radio: isRadio, startAtMs: resumeMs });
+  updateFavoriteButton(); updatePlaybackUI();
+}
+function showRadioArt(station) {
+  const logo = document.querySelector("#radio-art .radio-logo");
+  logo.textContent = catalog.initials(station.name);
+  if (station.artworkUrl) { const img = new Image(); img.referrerPolicy = "no-referrer"; img.onload = () => logo.replaceChildren(img); img.src = imageUrl(station.artworkUrl, server); }
+  document.querySelector("#radio-art .radio-name").textContent = station.name;
+  document.querySelector("#radio-art .radio-meta").textContent = catalog.cardSubtitle(station);
+}
+function showPlayback() {
+  if ($("playback").hidden) pushLayer("player");
+  $("library").hidden = true; $("playback").hidden = false;
+  updateResponsive();
+}
+function showLibrary() {
+  if (!$("playback").hidden) closeLayer("player");
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  setExpanded(false);
+  if (current) {
+    captureProgress();
+    player.stop(); stopYouTube();
+    current = null;
+    $("now-playing").textContent = "Choose something to watch";
+    $("guide").hidden = true;
+    updatePlaybackUI();
+  }
+  details.refreshProgress(); details.refreshFavorite();
+  const wasHidden = $("library").hidden;
+  $("playback").hidden = true; $("library").hidden = false;
+  if (wasHidden) applyFilters(true);
+  updateResponsive();
+}
+function updateFavoriteButton() { $("player-favorite").textContent = current?.favorite ? "★ Favorited" : "☆ Favorite"; }
+
+function syncVisuals() {
+  const radio = current?.kind === "Radio", style = radio ? settings.visuals : "off", on = style !== "off";
+  $("visuals-button").hidden = !radio; $("visuals-button").textContent = `♫  Visuals: ${STYLE_NAMES[settings.visuals] || "Off"}`;
+  $("radio-art").classList.toggle("visual", on);
+  if (on) visuals.start(style, player.analysed); else visuals.stop();
+  $("visuals-note").hidden = !(on && player.state === "playing" && !player.analysed);
+}
+// While something plays (a stream, radio or a YouTube video) the screen stays on, so the device doesn't sleep either.
+// Browsers drop the lock when the page is hidden; it is asked for again when the page comes back.
+let wakeLock = null, wakeWanted = false, wakePending = false;
+async function syncWakeLock() {
+  const el = player.video;
+  wakeWanted = !!current && (current.kind === "YouTube" || (!!el && !el.paused && !el.ended));
+  if (!("wakeLock" in navigator)) return;
+  if (wakeWanted && !wakeLock && !wakePending && document.visibilityState === "visible") {
+    wakePending = true;
+    try { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); }
+    catch { wakeLock = null; /* refused, e.g. battery saver */ }
+    wakePending = false;
+    if (!wakeWanted) wakeLock?.release().catch(() => {});
+  } else if (!wakeWanted && wakeLock) { const lock = wakeLock; wakeLock = null; lock.release().catch(() => {}); }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncWakeLock(); });
+function updatePlaybackUI() {
+  syncWakeLock();
+  syncVisuals();
+  const pause = $("pause"), seek = $("seek"), timing = $("timing"), message = $("stage-message");
+  if (!current) { pause.textContent = "▶  Play"; seek.disabled = true; seek.value = 0; timing.textContent = "00:00 / LIVE"; message.hidden = true; return; }
+  if (current.kind === "YouTube") { pause.disabled = seek.disabled = true; timing.textContent = "YouTube"; message.hidden = true; return; }
+  pause.disabled = false;
+  pause.textContent = player.playing ? "Ⅱ  Pause" : "▶  Play";
+  seek.disabled = !player.seekable;
+  if (!seek.matches(":active") && player.seekable) seek.value = Math.round(player.video.currentTime / player.video.duration * 1000) || 0;
+  timing.textContent = player.state === "error" ? "Playback failed" : !player.live ? `${catalog.formatTime(player.timeMs, true)} / ${catalog.formatTime(player.durationMs, true)}`
+    : player.state === "connecting" || player.video.readyState < 2 && player.state !== "paused" ? "Connecting…" : "● LIVE";
+  const text = player.state === "error" ? player.message : player.state === "connecting" ? "Connecting…" : player.state === "paused" && player.message ? player.message : "";
+  message.textContent = text; message.hidden = !text;
+  $("radio-art").classList.toggle("paused", !player.playing);
+}
+
+function captureProgress() {
+  if (!current || !catalog.tracksHistory(current) || player.pendingSeek != null) return;
+  const ended = player.ended;
+  if (ended && endedRecorded) return;
+  const time = player.timeMs;
+  if (!ended && (time <= 0 || player.state === "connecting" || player.state === "error" || player.state === "idle")) return;
+  if (!history.save(current, time, player.durationMs, ended)) setStatus("Unable to save watch history");
+  else endedRecorded = ended;
+}
+
+$("pause").addEventListener("click", () => { if (current && !player.togglePause()) startPlayback(current, 0); });
+$("seek").addEventListener("input", (e) => player.seekFraction(e.target.value / 1000));
+$("volume").value = settings.volume;
+$("volume").addEventListener("input", (e) => { settings.volume = Number(e.target.value); player.setVolume(settings.volume / 100); });
+// Visuals for radio: each click moves to the next style. Turning them on or off restarts the station, because
+// the sound moves to (or from) the element the visuals listen to; between styles it carries straight on.
+$("visuals-button").addEventListener("click", () => {
+  if (current?.kind !== "Radio") return;
+  const was = settings.visuals; settings.visuals = STYLES[(STYLES.indexOf(was) + 1) % STYLES.length]; persist();
+  if ((was === "off") !== (settings.visuals === "off")) startPlayback(current, 0); else updatePlaybackUI();
+});
+$("volume").addEventListener("change", persist);
+$("player-favorite").addEventListener("click", () => current && toggleFavorite(current));
+$("guide-button").addEventListener("click", () => { $("guide").hidden = !$("guide").hidden; });
+$("expand-button").addEventListener("click", () => setExpanded(!document.body.classList.contains("expanded")));
+$("fullscreen-button").addEventListener("click", toggleFullscreen);
+$("player-back").addEventListener("click", showLibrary);
+$("stage").addEventListener("dblclick", toggleFullscreen);
+
+function setExpanded(on) { if (on && !current) return; document.body.classList.toggle("expanded", on); $("expand-button").classList.toggle("active", on); updateResponsive(); }
+function toggleFullscreen() {
+  if (!current) return;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if ($("stage").requestFullscreen) $("stage").requestFullscreen().then(() => screen.orientation?.lock?.("landscape").catch(() => {})).catch(() => toast("Fullscreen isn't available here."));
+  // iPhone Safari can only make the video element itself fullscreen.
+  else if (!$("video").hidden && $("video").webkitEnterFullscreen) $("video").webkitEnterFullscreen();
+  else toast("Fullscreen isn't available here.");
+}
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) screen.orientation?.unlock?.(); });
+
+// Fullscreen / expanded playback hides the pointer after a short pause; any movement brings it back.
+let cursorTimer = 0;
+$("stage").addEventListener("pointermove", () => {
+  $("stage").classList.remove("hide-cursor"); clearTimeout(cursorTimer);
+  if (document.fullscreenElement || document.body.classList.contains("expanded")) cursorTimer = setTimeout(() => $("stage").classList.add("hide-cursor"), 2000);
+});
+
+// One clock: the time, pending resume seeks, and progress saved every ten seconds.
+setInterval(() => {
+  $("clock").textContent = new Date().toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).replace(",", "").replace(/,\s*/, "   ");
+  if (!current || current.kind === "YouTube") return;
+  const problem = player.tick(); if (problem) setStatus(problem);
+  if (Date.now() >= nextHistorySave || (player.ended && !endedRecorded)) { captureProgress(); nextHistorySave = Date.now() + 10000; }
+  updatePlaybackUI();
+}, 1000);
+// After an import the page reloads; saving the old in-memory settings then would overwrite what was imported.
+let reloading = false;
+function reloadAfterImport() { reloading = true; location.reload(); }
+addEventListener("pagehide", () => { if (reloading) return; captureProgress(); persist(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) captureProgress(); });
+
+// ---- Playlists ------------------------------------------------------------------------------------------
+// Loads the selected playlist and shows it at once; then (if enabled) merges in the others one by one,
+// skipping channels whose address is already listed.
+async function loadPlaylists() {
+  const version = ++loadVersion;
+  if (!settings.playlists.length) { closeDetails(); channels = []; setStatus("No playlist loaded"); updateShelfHeader(); applyFilters(); return; }
+  const first = Math.min(Math.max(0, settings.lastSelectedIndex), settings.playlists.length - 1);
+  const order = [first, ...(settings.loadAllPlaylists ? settings.playlists.map((_, i) => i).filter((i) => i !== first) : [])];
+  const merged = [], seen = new Set(); let loaded = 0, failed = 0;
+  updateShelfHeader(); applyFilters();
+  for (let n = 0; n < order.length; n++) {
+    setStatus(n === 0 ? "Connecting to playlist…" : `●  ${merged.length.toLocaleString()} channels  •  loading playlist ${n + 1} of ${order.length}…`);
+    try {
+      const text = await fetchText(settings.playlists[order[n]], { signal: lifetime.signal, timeout: 60000 });
+      if (version !== loadVersion) return;
+      for (const c of catalog.parsePlaylist(text)) if (!seen.has(c.url)) { seen.add(c.url); c.favorite = isFavorite(c); merged.push(c); }
+      if (loaded++ === 0) closeDetails();
+      channels = merged.slice();
+      updateShelfHeader(); applyFilters(n > 0); // later playlists refresh the cards without jumping back to the top
+    } catch { if (version !== loadVersion) return; failed++; }
+  }
+  if (version !== loadVersion) return;
+  if (!loaded) {
+    setStatus("Playlist unavailable • retry in Settings");
+    toast(order.length > 1 ? "Could not load any of your playlists. Check the URLs and your connection." : "Could not load the playlist. Check the URL and your connection.");
+    updateShelfHeader(); applyFilters(true);
+    return;
+  }
+  setStatus(`●  M3U loaded: ${channels.length.toLocaleString()} channels` + (order.length > 1 ? ` from ${loaded} playlists` : "") + (failed ? `  •  ${failed} unavailable` : ""));
+}
+
+async function showSettings() {
+  const updated = await openSettings(settings, server ? async () => {
+    captureProgress();
+    if (await importDesktop().catch(() => false)) reloadAfterImport();
+    else toast("No desktop STREAM data was found on this computer.");
+  } : null);
+  if (!updated) return;
+  settings = updated; persist();
+  await loadPlaylists();
+}
+$("themes-button").addEventListener("click", () => openThemes(settings, persist));
+
+// ---- YouTube --------------------------------------------------------------------------------------------
+function youTubeId(text) {
+  const t = text.trim();
+  if (/^[\w-]{11}$/.test(t)) return t;
+  try {
+    const u = new URL(t.includes("://") ? t : "https://" + t);
+    if (/(^|\.)youtu\.be$/.test(u.hostname)) return u.pathname.slice(1, 12);
+    if (/(^|\.)youtube(-nocookie)?\.com$/.test(u.hostname)) {
+      if (u.searchParams.get("v")) return u.searchParams.get("v").slice(0, 11);
+      const m = u.pathname.match(/\/(?:embed|shorts|live|v)\/([\w-]{11})/); if (m) return m[1];
+    }
+  } catch { /* not a link */ }
+  return null;
+}
+const recentVideos = () => load("youtube-recent", []);
+async function playYouTube(id, title) {
+  captureProgress(); player.stop();
+  current = catalog.newItem({ kind: "YouTube", name: title || "YouTube video", url: "https://www.youtube.com/watch?v=" + id });
+  const frame = $("youtube-frame");
+  frame.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`;
+  frame.hidden = false; $("video").hidden = true; $("radio-art").hidden = true;
+  $("now-playing").textContent = current.name; showPlayback(); updatePlaybackUI(); updateFavoriteButton();
+  const list = recentVideos().filter((v) => v.id !== id); list.unshift({ id, title: title || "" }); save("youtube-recent", list.slice(0, 24));
+  if (!title) {
+    try {
+      const info = await fetchJson("https://www.youtube.com/oembed?format=json&url=" + encodeURIComponent(current.url), { timeout: 10000 });
+      const name = info.title || "YouTube video";
+      if (current?.kind === "YouTube" && current.url.endsWith(id)) { current.name = name; $("now-playing").textContent = name; }
+      save("youtube-recent", recentVideos().map((v) => v.id === id ? { ...v, title: name } : v));
+    } catch { /* title stays generic */ }
+  }
+}
+function stopYouTube() { const f = $("youtube-frame"); if (!f.hidden) { f.src = "about:blank"; f.hidden = true; $("video").hidden = false; } }
+function renderYouTubeRecent() {
+  const box = $("youtube-recent"), list = recentVideos();
+  box.replaceChildren(...list.map((v) => {
+    const card = document.createElement("div"); card.className = "yt-card";
+    const img = new Image(); img.alt = ""; img.loading = "lazy"; img.src = `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`;
+    const label = document.createElement("div"); label.textContent = v.title || v.id;
+    const remove = document.createElement("button"); remove.textContent = "×"; remove.title = "Remove";
+    remove.addEventListener("click", (e) => { e.stopPropagation(); save("youtube-recent", recentVideos().filter((x) => x.id !== v.id)); renderYouTubeRecent(); });
+    card.append(img, label, remove); card.addEventListener("click", () => playYouTube(v.id, v.title));
+    return card;
+  }));
+  if (!list.length) box.innerHTML = `<p class="muted">Videos you play appear here.</p>`;
+}
+$("youtube-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const id = youTubeId($("youtube-input").value);
+  if (!id) { toast("That doesn't look like a YouTube link or video ID."); return; }
+  $("youtube-input").value = ""; playYouTube(id);
+});
+
+// ---- Games ----------------------------------------------------------------------------------------------
+let gameSelected = 0;
+function renderGamesMenu() {
+  const menu = $("games-menu");
+  menu.replaceChildren(...GAMES.map((info, i) => {
+    const tile = document.createElement("div"); tile.className = "game-tile" + (i === gameSelected ? " selected" : "");
+    const canvas = document.createElement("canvas");
+    const h = document.createElement("h3"); h.textContent = info.title;
+    const p = document.createElement("p"); p.textContent = info.tagline;
+    const score = best(info.title), b = document.createElement("div"); b.className = "best" + (score ? " has" : ""); b.textContent = score ? `Best ${score.toLocaleString()}` : "Not played yet";
+    tile.append(canvas, h, p, b); tile.addEventListener("click", () => { gameSelected = i; launchGame(info); });
+    return tile;
+  }));
+  requestAnimationFrame(() => [...menu.querySelectorAll("canvas")].forEach((c, i) => drawPreview(c, GAMES[i])));
+}
+$("games-menu").addEventListener("keydown", (e) => {
+  const tiles = [...$("games-menu").children]; if (!tiles.length) return;
+  const cols = Math.max(1, Math.round($("games-menu").clientWidth / tiles[0].offsetWidth));
+  const move = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[e.key];
+  if (move) { gameSelected = Math.max(0, Math.min(tiles.length - 1, gameSelected + move)); tiles.forEach((t, i) => t.classList.toggle("selected", i === gameSelected)); tiles[gameSelected].scrollIntoView({ block: "nearest" }); }
+  else if (e.key === "Enter" || e.key === " ") launchGame(GAMES[gameSelected]);
+  else return;
+  e.preventDefault();
+});
+// A game with a page of its own (Still Life and Headcount, in 3D) runs in a frame; it reports scores and asks to go back by message.
+function launchGame(info) {
+  $("games-menu-view").hidden = true; $("game-view").hidden = false;
+  $("game-title").textContent = info.title; $("game-help").textContent = info.help;
+  const frame = $("game-frame"), framed = !!info.page;
+  $("game-canvas").hidden = framed; frame.hidden = !framed; $("touch-controls").hidden = framed;
+  if (framed) {
+    games.stop(); pageGame = info;
+    const accent = (theme.colors.accent ?? [0, 242, 254]).map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+    frame.src = `${info.page}?accent=${accent}&best=${best(info.title)}`;
+    frame.addEventListener("load", () => frame.contentWindow?.focus(), { once: true });
+  } else games.start(info, $("touch-controls"));
+  pushLayer("game");
+}
+function showGamesMenu() {
+  closeLayer("game"); games.stop();
+  if (pageGame) { pageGame = null; $("game-frame").src = "about:blank"; $("game-frame").hidden = true; }
+  $("game-view").hidden = true; $("games-menu-view").hidden = false; renderGamesMenu(); $("games-menu").focus();
+}
+addEventListener("message", (e) => {
+  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount"].includes(e.data?.source) || !pageGame) return;
+  if (e.data.type === "back") showGamesMenu();
+  else if (e.data.type === "score" && Number.isFinite(e.data.score)) submit(pageGame.title, Math.round(e.data.score));
+});
+$("game-back").addEventListener("click", showGamesMenu);
+
+// ---- Back button ----------------------------------------------------------------------------------------
+// The player, a details page, the episode list, a game and the News folder each add a browser history entry,
+// so the phone's (or browser's) Back button closes them one at a time instead of leaving the app.
+// (`history` in this file is the watch history, hence window.history.)
+const layers = [];
+let pendingBack = 0, ignorePops = 0, handlingPop = false;
+function pushLayer(name) {
+  if (handlingPop) return;
+  layers.push(name);
+  window.history.pushState({ streamLayer: layers.length }, "");
+}
+/** A layer closed from the page itself: drop its history entry (and any above it) without acting on the pop. */
+function closeLayer(name) {
+  if (handlingPop) return;
+  const i = layers.lastIndexOf(name);
+  if (i < 0) return;
+  if (!pendingBack) queueMicrotask(() => { const n = pendingBack; pendingBack = 0; ignorePops++; window.history.go(-n); });
+  pendingBack += layers.length - i;
+  layers.length = i;
+}
+addEventListener("popstate", () => {
+  if (ignorePops) { ignorePops--; return; }
+  const name = layers.pop();
+  if (!name) return;
+  handlingPop = true;
+  try {
+    if (name === "player") showLibrary();
+    else if (name === "episodes") details.closeEpisodes();
+    else if (name === "details") closeDetails();
+    else if (name === "game") showGamesMenu();
+    else if (name === "news") exitNews();
+  } finally { handlingPop = false; }
+});
+details.onEpisodes = (open) => open ? pushLayer("episodes") : closeLayer("episodes");
+
+// ---- Keyboard -------------------------------------------------------------------------------------------
+function focusMenu() { navButtons.get(view)?.focus(); }
+function focusContent() {
+  if (!$("games-view").hidden) (pageGame ? $("game-frame").contentWindow : games.game ? $("game-canvas") : $("games-menu")).focus();
+  else if (!$("youtube-view").hidden) $("youtube-input").focus();
+  else if (details.visible) details.root.querySelector("button")?.focus();
+  else grid.el.focus();
+}
+let debounce = 0;
+search.addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(() => { applyFilters(); if (view === "Radio") searchRadio(); }, 180); });
+search.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") { e.preventDefault(); grid.el.focus(); }
+  else if (e.key === "ArrowLeft" && search.selectionStart === 0 && search.selectionEnd === 0) { e.preventDefault(); focusMenu(); }
+});
+$("nav").addEventListener("keydown", (e) => {
+  const buttons = [...navButtons.values()], i = buttons.indexOf(document.activeElement);
+  if (i < 0) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") buttons[Math.max(0, Math.min(buttons.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))].focus();
+  else if (e.key === "ArrowRight") focusContent();
+  else return;
+  e.preventDefault();
+});
+document.addEventListener("keydown", (e) => {
+  if (document.getElementById("modal-root").childElementCount) return;
+  const typing = e.target.matches?.("input[type=text], input[type=search], input[type=url], input[type=password], textarea");
+  const playing = !$("playback").hidden;
+  if (e.key === "F11" && current) { e.preventDefault(); toggleFullscreen(); return; }
+  if (e.key === " " && playing && !typing && e.target.tagName !== "BUTTON") { e.preventDefault(); player.togglePause(); return; }
+  if (e.key !== "Escape" || typing && e.target !== search) return;
+  if ((games.game || pageGame) && !$("game-view").hidden) { showGamesMenu(); return; }
+  if (playing) { if (document.body.classList.contains("expanded")) setExpanded(false); return; }
+  if (details.visible) { details.episodesOpen ? details.closeEpisodes() : closeDetails(); return; }
+  if (inNews && !$("library-view").hidden) exitNews();
+});
+
+// ---- Responsive -----------------------------------------------------------------------------------------
+// A small window during playback hides the sidebar and the extra player controls.
+function updateResponsive() {
+  const playing = !$("playback").hidden;
+  document.body.classList.toggle("compact-player", playing && (innerWidth < 1000 || innerHeight < 640));
+}
+addEventListener("resize", updateResponsive);
+
+// ---- Start ----------------------------------------------------------------------------------------------
+switchView("Live TV");
+hasServer().then(async (ok) => {
+  // First run in this browser: bring over the desktop app's playlists, favorites, history and OMDb key.
+  if (ok && await importOnFirstRun()) { reloadAfterImport(); return; }
+  server = ok; grid.server = ok; player.server = ok;
+  if (!ok) setStatus("Static mode: streams without cross-origin access may not play • run STREAM.Web for full playback");
+  loadNews();
+  return loadPlaylists();
+});

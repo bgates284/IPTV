@@ -31,7 +31,8 @@ internal static class GameScores
     }
 }
 
-internal sealed record GameInfo(string Title, string Tagline, string Help, Func<GameBase> Create, Action<Graphics, RectangleF> Preview);
+/// <summary>A game in the menu. Create makes its control: a GameBase, or a WebGameHost for a game that is a web page.</summary>
+internal sealed record GameInfo(string Title, string Tagline, string Help, Func<Control> Create, Action<Graphics, RectangleF> Preview);
 
 // Shared game loop: fixed logical play area scaled to fit, ~60 fps timer, Space to start, P to pause,
 // automatic pause when hidden, and ready / paused / game-over overlays.
@@ -930,7 +931,106 @@ internal sealed class NightlineGame : GameBase
     }
 }
 
-// Game picker: a tile per game with a drawn preview, tagline and best score. Tiles shrink to fit the window
+// STILL LIFE — time only moves when you move. The game is a 3D web page (three.js, Mixamo characters) shared with
+// STREAM.Web and shown in WebGameHost; this draws its tile in the games menu.
+internal static class StillLifeTile
+{
+    private static readonly Color Pink = Color.FromArgb(255, 77, 141), Hot = Color.FromArgb(255, 132, 90), Crate = Color.FromArgb(44, 50, 76), CrateEdge = Color.FromArgb(66, 74, 110), Steel = Color.FromArgb(225, 229, 240);
+    private static readonly Dictionary<string, float> GunLength = new() { ["pistol"] = 15, ["shotgun"] = 22 };
+    private static Color Darken(Color c, float t) => Color.FromArgb(c.A, (int)(c.R * (1 - t)), (int)(c.G * (1 - t)), (int)(c.B * (1 - t)));
+    private static void DrawBody(Graphics g, float x, float y, float ang, Color col, Color head, string gun, Color? trim)
+    {
+        var state = g.Save(); g.TranslateTransform(x, y);
+        using (var shadow = new SolidBrush(Color.FromArgb(90, 0, 0, 0))) g.FillEllipse(shadow, -12, -8, 34, 28);
+        g.RotateTransform(ang * 180 / MathF.PI);
+        using var hb = new SolidBrush(head);
+        using (var gb = new SolidBrush(Steel)) g.FillRectangle(gb, 6, 1, GunLength[gun] + 6, 5);
+        g.FillEllipse(hb, 6, 0, 8, 8); g.FillEllipse(hb, 9, -7, 8, 8);
+        using (var bb = new SolidBrush(col)) g.FillEllipse(bb, -10, -17, 20, 34);
+        using (var hl = new Pen(Color.FromArgb(70, 255, 255, 255), 2)) g.DrawArc(hl, -8, -15, 16, 30, 189, 99);
+        g.FillEllipse(hb, -7, -8, 16, 16);
+        if (trim is Color t) using (var tp = new Pen(t, 3)) g.DrawArc(tp, -8.5f, -9.5f, 19, 19, 108, 144);
+        g.Restore(state);
+    }
+    private static void DrawStreak(Graphics g, float x, float y, float vx, float vy, Color c, float width)
+    {
+        float v = MathF.Max(1, MathF.Sqrt(vx * vx + vy * vy)), L = Math.Min(48, v * 0.07f), ux = vx / v, uy = vy / v;
+        for (int i = 0; i < 4; i++)
+        {
+            float a0 = L * (1 - i / 4f), a1 = L * (1 - (i + 1) / 4f);
+            using var pen = new Pen(Color.FromArgb(40 + i * 55, c), width) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(pen, x - ux * a0, y - uy * a0, x - ux * a1, y - uy * a1);
+        }
+        using (var b = new SolidBrush(c)) g.FillEllipse(b, x - width, y - width, width * 2, width * 2);
+        if (c == Hot) using (var core = new SolidBrush(Color.FromArgb(255, 243, 220))) g.FillEllipse(core, x - 1.6f, y - 1.6f, 3.2f, 3.2f);
+    }
+    public static void Preview(Graphics g, RectangleF r)
+    {
+        float s = r.Height / 140, vw = r.Width / s;
+        var state = g.Save(); g.TranslateTransform(r.X, r.Y); g.ScaleTransform(s, s);
+        using (var dots = new SolidBrush(Color.FromArgb(13, 255, 255, 255))) for (float x = 8; x < vw; x += 18) for (float y = 8; y < 140; y += 18) g.FillRectangle(dots, x, y, 1.6f, 1.6f);
+        using (var shadow = new SolidBrush(Color.FromArgb(90, 0, 0, 0))) g.FillRectangle(shadow, vw * 0.56f + 5, 22, 30, 44);
+        using (var crate = new SolidBrush(Crate)) g.FillRectangle(crate, vw * 0.56f, 16, 30, 44);
+        using (var edge = new SolidBrush(CrateEdge)) g.FillRectangle(edge, vw * 0.56f, 16, 30, 3);
+        float px = vw * 0.36f, py = 92, fx = vw * 0.84f, fy = 104, a = MathF.Atan2(py - fy, px - fx);
+        DrawBody(g, fx, fy, a, Pink, Darken(Pink, 0.4f), "pistol", null);
+        DrawBody(g, vw * 0.14f, 32, MathF.Atan2(py - 32, px - vw * 0.14f), Pink, Darken(Pink, 0.4f), "shotgun", null);
+        DrawStreak(g, px + (fx - px) * 0.45f, py + (fy - py) * 0.45f, MathF.Cos(a) * 290, MathF.Sin(a) * 290, Hot, 4);
+        DrawBody(g, px, py, -0.3f, Theme.Accent, Darken(Theme.Accent, 0.4f), "pistol", Color.White);
+        DrawStreak(g, px + MathF.Cos(-0.3f) * 70, py + MathF.Sin(-0.3f) * 70, MathF.Cos(-0.3f) * 780, MathF.Sin(-0.3f) * 780, Color.White, 3);
+        g.Restore(state);
+    }
+}
+
+// HEADCOUNT — lead a squad down a neon city road, through gates that grow or shrink it, to the Warden. The game is
+// a web page in 3D (games/headcount, shared with STREAM.Web) shown in WebGameHost; this draws its menu tile.
+internal static class HeadcountTile
+{
+    public static void Preview(Graphics g, RectangleF r)
+    {
+        var state = g.Save(); g.SmoothingMode = SmoothingMode.AntiAlias; g.SetClip(r);
+        using (var sky = new LinearGradientBrush(r, Color.FromArgb(10, 6, 24), Color.FromArgb(58, 16, 72), LinearGradientMode.Vertical)) g.FillRectangle(sky, r);
+        float cx = r.X + r.Width / 2, hy = r.Y + r.Height * 0.3f;
+        // Striped sun on the horizon.
+        var sun = new RectangleF(cx - r.Height * 0.2f, hy - r.Height * 0.22f, r.Height * 0.4f, r.Height * 0.4f);
+        using (var sb = new LinearGradientBrush(sun, Color.FromArgb(255, 214, 90), Color.FromArgb(255, 60, 140), LinearGradientMode.Vertical)) g.FillEllipse(sb, sun);
+        using (var gap = new SolidBrush(Color.FromArgb(40, 12, 50))) for (int i = 0; i < 4; i++) g.FillRectangle(gap, sun.X, hy - r.Height * 0.08f + i * r.Height * 0.045f, sun.Width, 1.5f + i);
+        using (var ground = new SolidBrush(Color.FromArgb(14, 12, 24))) g.FillRectangle(ground, r.X, hy, r.Width, r.Bottom - hy);
+        // Buildings with lit windows either side.
+        var rnd = new Random(7);
+        using (var wall = new SolidBrush(Color.FromArgb(26, 26, 44)))
+            foreach (int side in new[] { -1, 1 })
+                for (int i = 0; i < 4; i++)
+                {
+                    float w = r.Width * 0.09f, h = r.Height * (0.35f + (float)rnd.NextDouble() * 0.4f), x = side < 0 ? r.X + i * w : r.Right - (i + 1) * w;
+                    g.FillRectangle(wall, x, r.Bottom - h, w - 2, h);
+                    using var lit = new SolidBrush(Color.FromArgb(200, rnd.Next(2) == 0 ? Color.FromArgb(255, 210, 140) : Color.FromArgb(140, 230, 255)));
+                    for (float wy = r.Bottom - h + 4; wy < r.Bottom - 4; wy += 6) for (float wx = x + 3; wx < x + w - 5; wx += 5) if (rnd.NextDouble() < 0.3) g.FillRectangle(lit, wx, wy, 2, 3);
+                }
+        // The road in perspective with glowing edges and gates.
+        float topW = r.Width * 0.04f, botW = r.Width * 0.36f;
+        var road = new[] { new PointF(cx - topW, hy), new PointF(cx + topW, hy), new PointF(cx + botW, r.Bottom), new PointF(cx - botW, r.Bottom) };
+        using (var rb = new SolidBrush(Color.FromArgb(22, 22, 34))) g.FillPolygon(rb, road);
+        using (var edge = new Pen(Theme.Accent, 2.5f)) { g.DrawLine(edge, road[0], road[3]); g.DrawLine(edge, road[1], road[2]); }
+        float gy = hy + (r.Bottom - hy) * 0.28f, gw = topW + (botW - topW) * 0.28f, gh = r.Height * 0.16f;
+        using (var blue = new SolidBrush(Color.FromArgb(120, 70, 170, 255))) g.FillRectangle(blue, cx - gw, gy - gh, gw - 1, gh);
+        using (var red = new SolidBrush(Color.FromArgb(120, 255, 60, 110))) g.FillRectangle(red, cx + 1, gy - gh, gw - 1, gh);
+        using (var font = new Font("Segoe UI", Math.Max(7f, gh * 0.42f), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            g.DrawString("×2", font, Brushes.White, new RectangleF(cx - gw, gy - gh, gw, gh), sf);
+            g.DrawString("−8", font, Brushes.White, new RectangleF(cx, gy - gh, gw, gh), sf);
+        }
+        // The squad.
+        using (var squad = new SolidBrush(Theme.Accent))
+            for (int i = 0; i < 18; i++)
+            {
+                float rr = 2.6f * MathF.Sqrt(i), a = i * 2.39996f, sx = cx - r.Width * 0.08f + MathF.Cos(a) * rr * 1.4f, sy = r.Bottom - r.Height * 0.16f + MathF.Sin(a) * rr * 0.7f;
+                g.FillEllipse(squad, sx - 2.2f, sy - 2.2f, 4.4f, 4.4f);
+            }
+        g.Restore(state);
+    }
+}
 // (down to a readable minimum) and scroll with the wheel beyond that. Arrows + Enter, or click.
 internal sealed class GamesMenu : Control
 {

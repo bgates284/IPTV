@@ -49,6 +49,10 @@ public sealed class MainForm : Form
     private ModernButton? newsBack;
     private readonly RadioDirectory radio = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "radio"));
     private readonly RadioArtView radioArt = new() { Dock = DockStyle.Fill };
+    // Optional music visuals while radio plays (Visuals button), in place of the station card.
+    private readonly RadioVisualsHost radioVisuals = new() { Dock = DockStyle.Fill };
+    private readonly ModernButton visualsButton = new() { Text = "♫  Visuals: Off", Width = 170, Visible = false, AccessibleName = "Radio visuals" };
+    private static readonly string[] VisualStyles = { "off", "psychedelic", "spectrum", "oscilloscope", "rings" };
     private List<ChannelItem> radioPopular = new(), radioFavorites = new(), radioResults = new();
     private string radioResultsQuery = "";
     private CancellationTokenSource? radioRequest;
@@ -71,12 +75,14 @@ public sealed class MainForm : Form
         new("Shatter", "Break every brick with the ball. Tough bricks take two hits; catch falling power-ups.", "← →  or mouse  move   ·   Space  launch   ·   P  pause   ·   Esc  back", () => new ShatterGame(), ShatterGame.Preview),
         new("Drift", "Fly through a field of rocks and blast them apart. Big rocks split into faster small ones.", "← →  turn   ·   ↑  thrust   ·   Space  fire   ·   P  pause   ·   Esc  back", () => new DriftGame(), DriftGame.Preview),
         new("Nightline", "Run the rooftops of a city at night. Jump the gaps, double-jump in the air, dodge vents, grab signals.", "Space or ↑  jump (twice to double-jump)   ·   P  pause   ·   Esc  back", () => new NightlineGame(), NightlineGame.Preview),
+        new("Still Life", "Time moves only when you move. Freeze, read the bullets in the air, then clear each room. Throw an empty gun to stun.", "WASD or arrows  move   ·   Mouse  aim   ·   Click  shoot   ·   Right-click or Q  throw   ·   E  swap gun   ·   V  view: overhead, first or third person (the mouse looks around; Esc or P frees it)   ·   P  pause   ·   Esc  back", () => new WebGameHost("Still Life", "still-life/index.html"), StillLifeTile.Preview),
+        new("Headcount", "Lead a squad down a rainy neon road. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", "← →  or mouse  steer   ·   P  pause   ·   Esc  back", () => new WebGameHost("Headcount", "headcount/index.html"), HeadcountTile.Preview),
     };
     private readonly BufferedPanel gamesPanel = new() { Dock = DockStyle.Fill, Visible = false, BackColor = Theme.Background };
     private readonly GamesMenu gamesMenu = new(GameList) { Dock = DockStyle.Fill };
     private readonly BufferedPanel gameView = new() { Dock = DockStyle.Fill, Visible = false };
     private readonly Label gameTitle = Label("", 18, Theme.Text), gameHelp = Label("", 9.5f, Theme.Muted);
-    private GameBase? activeGame;
+    private Control? activeGame;
     private long? pendingResume;
     private DateTime resumeDeadline;
     private DateTime nextHistorySave;
@@ -151,7 +157,7 @@ public sealed class MainForm : Form
         video.DoubleClick += (_, _) => ToggleImmersive(); radioArt.DoubleClick += (_, _) => ToggleImmersive();
         ticker.Tick += (_, _) =>
         {
-            UpdatePlayback();
+            UpdatePlayback(); SyncKeepAwake();
             if (youTubeOpen && !youTube.Poll()) { youTubeOpen = false; youTubeMessage.Text = "YouTube was closed."; youTubeRetry.Visible = true; }
         };
         ticker.Start();
@@ -277,6 +283,10 @@ public sealed class MainForm : Form
         volume.Scroll += (_, _) => player.Volume = volume.Value;
         var volumeLabel = Label("VOL", 9, Theme.Muted); volumeLabel.Size = new Size(34, 38); controls.Controls.Add(volumeLabel); controls.Controls.Add(volume);
         favorite.Click += (_, _) => { if (current != null) ToggleFavorite(current); }; controls.Controls.Add(favorite);
+        // Each click moves to the next style; radio keeps playing throughout.
+        visualsButton.Click += (_, _) => { int i = Array.IndexOf(VisualStyles, settings.RadioVisuals); settings.RadioVisuals = VisualStyles[(i + 1) % VisualStyles.Length]; SaveSettings(); ShowRadioVisuals(); };
+        controls.Controls.Add(visualsButton);
+        radioVisuals.KeyRequested += key => BeginInvoke(() => { if (key == "toggle" || key == "F11") ToggleImmersive(); else if (immersive) ToggleImmersive(); else if (fullscreen) SetFullscreen(); });
         var guideButton = Button("Guide", 76, () => guide.Visible = !guide.Visible); var expandButton = Button("⛶  Expand", 110, SetFullscreen);
         controls.Controls.Add(guideButton); controls.Controls.Add(expandButton);
         controls.Controls.Add(Button("Fullscreen", 110, ToggleImmersive));
@@ -285,7 +295,7 @@ public sealed class MainForm : Form
         controls.SizeChanged += (_, _) => FitSeekBar();
         compactPlayerHidden.AddRange(new Control[] { volumeLabel, volume, guideButton, expandButton });
         var guideText = Label("CHANNEL GUIDE\n\nNo programme data supplied.\n\nThis M3U source contains channel addresses only. XMLTV programme listings are not configured.", 11, Theme.Muted); guideText.Dock = DockStyle.Fill; guide.Controls.Add(guideText);
-        playback.Controls.Add(radioArt); playback.Controls.Add(video); playback.Controls.Add(guide); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
+        playback.Controls.Add(radioVisuals); playback.Controls.Add(radioArt); playback.Controls.Add(video); playback.Controls.Add(guide); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
         SwitchView("Live TV"); ResumeLayout(true);
     }
     private void SwitchView(string name)
@@ -386,6 +396,7 @@ public sealed class MainForm : Form
             now.Text = "Choose something to watch";
             pause.Text = "▶  Play";
             favorite.Text = "☆ Favorite";
+            ShowRadioVisuals();
             seek.Enabled = false;
             seek.Value = 0;
             timing.Text = "00:00 / LIVE";
@@ -579,6 +590,16 @@ public sealed class MainForm : Form
         grid.SetItems(stations.Where(s => country == "All categories" || s.Group.Equals(country, StringComparison.OrdinalIgnoreCase)));
     }
     private void Play(ChannelItem channel) => StartPlayback(channel, 0);
+    // Station card or music visuals for radio, and the Visuals button only while radio plays.
+    private void ShowRadioVisuals()
+    {
+        bool isRadio = current?.Kind == "Radio", on = isRadio && settings.RadioVisuals != "off";
+        if (Array.IndexOf(VisualStyles, settings.RadioVisuals) < 0) settings.RadioVisuals = "off";
+        string name = settings.RadioVisuals.Length > 0 ? char.ToUpperInvariant(settings.RadioVisuals[0]) + settings.RadioVisuals[1..] : "Off";
+        visualsButton.Text = "♫  Visuals: " + name; visualsButton.Visible = isRadio;
+        radioVisuals.SetStyle(on ? settings.RadioVisuals : "off");
+        radioArt.Visible = isRadio && !on; radioVisuals.Visible = on;
+    }
     private void StartPlayback(ChannelItem channel, long resumePosition)
     {
         CaptureProgress();
@@ -589,13 +610,26 @@ public sealed class MainForm : Form
         current = channel; now.Text = channel.Name; favorite.Text = channel.Favorite ? "★ Favorited" : "☆ Favorite";
         // Radio has no picture: show the station card where the video would be.
         bool isRadio = channel.Kind == "Radio";
-        radioArt.Visible = isRadio; video.Visible = !isRadio;
-        if (isRadio) { radioArt.ShowStation(channel); radio.CountClick(channel.StationId); }
+        video.Visible = !isRadio;
+        if (isRadio) { radioArt.ShowStation(channel); radioVisuals.ShowStation(channel); radio.CountClick(channel.StationId); }
+        ShowRadioVisuals();
         SuspendLayout(); library.Visible = false; playback.Visible = true; ResumeLayout(true);
         ApplyResponsiveLayout();
         using var media = new Media(vlc, channel.Url, FromType.FromLocation);
         player.Play(media); player.Volume = 80;
     }
+    // While something plays (a channel, a film, an episode or radio), Windows keeps the display on and doesn't sleep.
+    // The request belongs to the UI thread, which is where the ticker runs; it is dropped as soon as playback stops.
+    private bool keepingAwake;
+    private void SyncKeepAwake()
+    {
+        bool playing = !resourcesDisposed && current != null && (player.IsPlaying || player.State is VLCState.Opening or VLCState.Buffering);
+        if (playing == keepingAwake) return;
+        keepingAwake = playing;
+        SetThreadExecutionState(playing ? EsContinuous | EsSystemRequired | EsDisplayRequired : EsContinuous);
+    }
+    private const uint EsContinuous = 0x80000000, EsSystemRequired = 0x00000001, EsDisplayRequired = 0x00000002;
+    [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
     private void UpdatePlayback()
     {
         clock.Text = DateTime.Now.ToString("ddd, MMM d   HH:mm");
@@ -731,6 +765,8 @@ public sealed class MainForm : Form
     {
         if (activeGame != null) { gameView.Controls.Remove(activeGame); activeGame.Dispose(); }
         activeGame = info.Create(); activeGame.Dock = DockStyle.Fill;
+        // Deferred: the request arrives inside a WebView2 callback, and leaving disposes that WebView2.
+        if (activeGame is WebGameHost web) web.BackRequested += (_, _) => BeginInvoke(() => { if (activeGame == web) ShowGamesMenu(); });
         gameView.Controls.Add(activeGame); activeGame.BringToFront();
         gameTitle.Text = info.Title; gameHelp.Text = info.Help;
         foreach (Control c in gamesPanel.Controls) if (c is BufferedPanel header && header.Dock == DockStyle.Top) header.Visible = false;
@@ -748,11 +784,26 @@ public sealed class MainForm : Form
         SyncYouTube();
     }
     // Firefox is shown exactly over the YouTube area only while that view is on screen.
+    // Leaving YouTube for another section pauses whatever it was playing (the hidden window would otherwise keep
+    // playing out of sight); coming back resumes it. Minimizing STREAM leaves it playing.
+    private bool inYouTube;
     private void SyncYouTube()
     {
-        bool showing = !resourcesDisposed && view == "YouTube" && library.Visible && youTubePanel.Visible && WindowState != FormWindowState.Minimized;
+        bool inView = !resourcesDisposed && view == "YouTube" && library.Visible && youTubePanel.Visible;
+        bool resume = inView && !inYouTube && youTube.IsRunning;
+        if (!inView && inYouTube && youTube.IsRunning) _ = youTube.PauseMediaAsync();
+        inYouTube = inView;
+        bool showing = inView && WindowState != FormWindowState.Minimized;
         if (!showing) { youTube.Hide(); return; }
         if (youTubePanel.Width > 0 && youTubePanel.Height > 0) youTube.Show(youTubePanel.RectangleToScreen(youTubePanel.ClientRectangle));
+        if (resume) ResumeYouTubeSoon();
+    }
+    // Play again only once Firefox is back on screen and has had a moment to wake its video; resuming while the
+    // window is still hidden brings the sound back but leaves the picture frozen.
+    private async void ResumeYouTubeSoon()
+    {
+        await Task.Delay(400);
+        if (inYouTube && !resourcesDisposed) await youTube.ResumeMediaAsync();
     }
     private void SaveSettings()
     {

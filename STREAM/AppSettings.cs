@@ -11,4 +11,5 @@ public class AppSettings
     public HashSet<string> Favorites { get; set; } = new(StringComparer.Ordinal);
     public int[]? WindowBounds { get; set; } // x, y, width, height of the restored (non-maximized) window
     public bool WindowMaximized { get; set; }
+    public string RadioVisuals { get; set; } = "off"; // music visuals while radio plays: off, psychedelic, spectrum, oscilloscope or rings
 }

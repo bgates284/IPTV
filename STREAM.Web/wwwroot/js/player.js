@@ -1,0 +1,172 @@
+// Playback in the browser. The desktop app handed any address to VLC; here the format decides the player:
+// HLS (.m3u8) → hls.js, MPEG-TS / FLV → mpegts.js, files and radio → the <video> element itself.
+// Addresses that don't say what they are get probed by the server. When one way fails, the next is tried.
+import { proxyUrl } from "./net.js";
+
+const NATIVE_EXT = /\.(mp4|m4v|mkv|webm|mov|mp3|aac|m4a|ogg|oga|opus|wav|flac)$/i;
+const CONNECT_TIMEOUT = 25000;
+
+export class Player {
+  // audio: a second element just for radio with visuals on (see visualizer.js); this.video is whichever
+  // element the current attempt plays in.
+  constructor(video, { onChange, audio = null }) {
+    this.video = video; this.main = video; this.audio = audio; this.onChange = onChange; this.server = false; this.visuals = false;
+    this.generation = 0; this.engine = null; this.state = "idle"; this.message = "";
+    for (const el of [video, audio].filter(Boolean)) this.listen(el);
+  }
+  listen(video) {
+    for (const event of ["playing", "pause", "waiting", "timeupdate", "durationchange", "ended", "loadedmetadata"])
+      video.addEventListener(event, () => { if (video !== this.video) return; if (event === "playing") this.connected(); this.onChange?.(event); });
+    video.addEventListener("error", () => {
+      // Only errors for the address the current native attempt set; a replaced source can still report late.
+      if (video === this.video && this.engine?.src && video.error && video.getAttribute("src") === this.engine.src) this.fail(this.generation, "media error");
+    });
+  }
+
+  // Live HLS reports its sliding window as a duration, so hls.js's playlist type decides there.
+  get live() { return !!this.engine?.live || !Number.isFinite(this.video.duration) || this.video.duration <= 0; }
+  get seekable() { return !this.live && this.video.seekable.length > 0; }
+  get timeMs() { return Math.max(0, this.video.currentTime * 1000); }
+  get durationMs() { return this.live ? 0 : this.video.duration * 1000; }
+  get playing() { return !this.video.paused && !this.video.ended; }
+  get ended() { return this.video.ended; }
+
+  /** Starts a stream. startAtMs seeks there once the stream is ready and seekable (resume). */
+  async play(url, { radio = false, startAtMs = 0 } = {}) {
+    this.stop();
+    const generation = ++this.generation;
+    this.url = url; this.pendingSeek = startAtMs > 0 ? startAtMs : null; this.seekDeadline = Date.now() + 40000;
+    this.setState("connecting", "");
+    let plan = await this.plan(url, radio);
+    if (generation !== this.generation) return;
+    this.plan_ = plan; this.step = -1;
+    this.next(generation);
+  }
+
+  async plan(url, radio) {
+    const s = this.server; let path = "";
+    try { path = new URL(url).pathname; } catch { /* keep "" */ }
+    if (/\.m3u8$/i.test(path)) return ["hls", "native"];
+    if (/\.ts$/i.test(path)) return ["mpegts", "hls"];
+    if (/\.flv$/i.test(path)) return ["flv"];
+    // Radio with visuals: through the analysed audio element, by way of the proxy first (same origin, so it can
+    // be analysed), then directly (works if the station allows CORS), then plainly without visuals.
+    if (radio && this.visuals && this.audio) return s ? ["viz-proxy", "viz", "native", "hls"] : ["viz", "native", "hls"];
+    if (NATIVE_EXT.test(path) || radio) return s ? ["native", "native-proxy", "hls"] : ["native", "hls"];
+    if (s) {
+      try {
+        const probe = await (await fetch("api/probe?url=" + encodeURIComponent(url))).json();
+        if (probe.kind === "hls") return ["hls", "native"];
+        if (probe.kind === "mpegts") return ["mpegts", "native-proxy"];
+        if (probe.kind === "flv") return ["flv"];
+        if (probe.kind === "native") return ["native", "native-proxy"];
+      } catch { /* fall through */ }
+    }
+    return ["hls", "native", "mpegts"];
+  }
+
+  next(generation) {
+    if (generation !== this.generation) return;
+    this.teardown();
+    this.step++;
+    const kind = this.plan_?.[this.step];
+    if (!kind) { this.setState("error", "This stream could not be played. It may be offline, geo-blocked, or in a format the browser can't decode."); return; }
+    this.engine = { kind };
+    this.video = kind.startsWith("viz") ? this.audio : this.main;
+    clearTimeout(this.connectTimer);
+    // Too slow to start: try the next way, if there is one.
+    if (this.step < this.plan_.length - 1) this.connectTimer = setTimeout(() => { if (this.state === "connecting") this.fail(generation, "timeout"); }, CONNECT_TIMEOUT);
+    try {
+      if (kind === "hls") this.startHls(generation);
+      else if (kind === "mpegts" || kind === "flv") this.startMpegts(generation, kind);
+      else this.startNative(generation, kind === "native-proxy" || kind === "viz-proxy" ? proxyUrl(this.url) : this.url);
+    } catch { this.fail(generation, "start"); }
+  }
+
+  fail(generation, _reason) { if (generation === this.generation && this.state !== "error") this.next(generation); }
+
+  startNative(generation, src) {
+    this.engine.src = src;
+    this.video.src = src;
+    this.kick(generation);
+  }
+
+  startHls(generation) {
+    const Hls = window.Hls;
+    const src = this.server ? proxyUrl(this.url, true) : this.url;
+    if (!Hls?.isSupported()) {
+      if (this.video.canPlayType("application/vnd.apple.mpegurl")) return this.startNative(generation, src); // Safari plays HLS itself
+      return this.fail(generation, "no hls");
+    }
+    const hls = new Hls({ enableWorker: true, lowLatencyMode: false, backBufferLength: 60, manifestLoadingMaxRetry: 2, levelLoadingMaxRetry: 3, fragLoadingMaxRetry: 4 });
+    this.engine.hls = hls;
+    let recovered = false;
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (!data.fatal || generation !== this.generation) return;
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls.recoverMediaError(); return; }
+      this.fail(generation, data.details);
+    });
+    hls.on(Hls.Events.LEVEL_LOADED, (_, data) => { if (this.engine?.hls === hls) this.engine.live = !!data.details?.live; });
+    hls.on(Hls.Events.MANIFEST_PARSED, () => this.kick(generation));
+    hls.loadSource(src);
+    hls.attachMedia(this.video);
+  }
+
+  startMpegts(generation, type) {
+    const mpegts = window.mpegts;
+    if (!mpegts?.isSupported()) return this.fail(generation, "no mpegts");
+    const player = mpegts.createPlayer({ type, isLive: true, url: this.server ? new URL(proxyUrl(this.url), location.href).href : this.url },
+      { enableWorker: true, lazyLoad: false, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 6, liveBufferLatencyMinRemain: 1 });
+    this.engine.mpegts = player;
+    player.on(mpegts.Events.ERROR, () => this.fail(generation, "mpegts"));
+    player.attachMediaElement(this.video);
+    player.load();
+    this.kick(generation);
+  }
+
+  kick(generation) {
+    const attempt = this.video.play();
+    attempt?.catch((error) => {
+      if (generation !== this.generation) return;
+      if (error.name === "NotAllowedError") this.setState("paused", "Press Play to start.");
+      // AbortError happens when a load replaces this one; other failures surface through the error events.
+    });
+  }
+
+  connected() {
+    clearTimeout(this.connectTimer);
+    if (this.state !== "playing") this.setState("playing", "");
+  }
+
+  /** Called on a timer: applies a pending resume position once the stream can seek. */
+  tick() {
+    if (this.pendingSeek == null) return null;
+    if (this.playing && this.seekable && this.durationMs > this.pendingSeek) { this.video.currentTime = this.pendingSeek / 1000; this.pendingSeek = null; }
+    else if (Date.now() > this.seekDeadline) { this.pendingSeek = null; return "This stream could not seek to its saved position"; }
+    return null;
+  }
+
+  togglePause() {
+    if (this.state === "error" || this.state === "idle") return false;
+    if (this.video.paused || this.video.ended) this.kick(this.generation); else this.video.pause();
+    return true;
+  }
+  seekFraction(f) { if (this.seekable) this.video.currentTime = f * this.video.duration; }
+
+  /** True while the sound plays through the element the visualizer listens to. */
+  get analysed() { return !!this.audio && this.video === this.audio && !!this.engine; }
+  setVolume(v) { for (const el of [this.main, this.audio]) if (el) el.volume = v; }
+
+  setState(state, message) { this.state = state; this.message = message; this.onChange?.("state"); }
+
+  teardown() {
+    clearTimeout(this.connectTimer);
+    const e = this.engine; this.engine = null;
+    try { e?.hls?.destroy(); } catch { /* ignore */ }
+    try { if (e?.mpegts) { e.mpegts.pause(); e.mpegts.unload(); e.mpegts.detachMediaElement(); e.mpegts.destroy(); } } catch { /* ignore */ }
+    this.video.pause();
+    this.video.removeAttribute("src");
+    this.video.load();
+  }
+  stop() { this.generation++; this.teardown(); this.pendingSeek = null; this.state = "idle"; this.message = ""; }
+}

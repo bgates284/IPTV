@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Windows.Media.Control;
 
 namespace STREAM;
 
@@ -85,7 +86,12 @@ internal sealed class FirefoxHost : IDisposable
             // Links that would open new windows or tabs open in place, since there is no tab strip.
             "browser.link.open_newwindow\", 1", "browser.link.open_newwindow.restriction\", 0",
             "browser.translations.automaticallyPopup\", false", "full-screen-api.warning.timeout\", 0",
-            "browser.download.alwaysOpenPanel\", false"
+            "browser.download.alwaysOpenPanel\", false",
+            // Lets STREAM pause YouTube when you leave it, through Windows' media controls.
+            "media.hardwaremediakeys.enabled\", true",
+            // Firefox stops decoding video in a hidden window; resuming after a trip to another section would then
+            // bring back the sound with a frozen picture. YouTube is paused while hidden, so this costs nothing.
+            "media.suspend-bkgnd-video.enabled\", false"
         };
         await File.WriteAllTextAsync(Path.Combine(profileDir, "user.js"), string.Concat(prefs.Select(p => "user_pref(\"" + p + ");\n")));
         await File.WriteAllTextAsync(Path.Combine(profileDir, "chrome", "userChrome.css"),
@@ -104,6 +110,45 @@ internal sealed class FirefoxHost : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or IOException or UnauthorizedAccessException)
         { Problem = "uBlock Origin couldn't be downloaded, so ads may appear. It will be retried next time."; }
+    }
+
+    // Pausing and resuming go through Windows' media controls (the play/pause that media keys use), which Firefox
+    // supports. The session is matched to this window by the video's title, since an everyday Firefox playing
+    // something else reports under the same app name.
+    private GlobalSystemMediaTransportControlsSession? pausedSession;
+    /// <summary>Pauses the video or music playing in this Firefox, if any, and remembers it for <see cref="ResumeMediaAsync"/>.</summary>
+    public async Task PauseMediaAsync()
+    {
+        if (!IsRunning) return;
+        var text = new System.Text.StringBuilder(512); GetWindowText(window, text, text.Capacity);
+        string title = text.ToString();
+        try
+        {
+            var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            var playing = new List<(GlobalSystemMediaTransportControlsSession Session, string Title)>();
+            foreach (var session in manager.GetSessions())
+            {
+                if (session.GetPlaybackInfo()?.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) continue;
+                var props = await session.TryGetMediaPropertiesAsync();
+                playing.Add((session, props?.Title ?? ""));
+            }
+            // Firefox's ID in Windows depends on where it is installed, so the window's title (the video's) decides;
+            // failing that, the only Firefox that is playing.
+            static bool IsFirefox(GlobalSystemMediaTransportControlsSession s) => (s.SourceAppUserModelId ?? "") is var id && (id.Contains("firefox", StringComparison.OrdinalIgnoreCase) || id.Contains("308046B0AF4A39CB", StringComparison.OrdinalIgnoreCase));
+            var firefoxes = playing.Where(p => IsFirefox(p.Session)).ToList();
+            var match = playing.FirstOrDefault(p => p.Title.Length > 3 && title.Contains(p.Title, StringComparison.OrdinalIgnoreCase)).Session
+                ?? (firefoxes.Count == 1 && title.Contains("YouTube", StringComparison.OrdinalIgnoreCase) ? firefoxes[0].Session : null);
+            if (match != null && await match.TryPauseAsync()) pausedSession = match;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { }
+    }
+    /// <summary>Plays again what <see cref="PauseMediaAsync"/> paused, if it is still paused.</summary>
+    public async Task ResumeMediaAsync()
+    {
+        var session = pausedSession; pausedSession = null;
+        if (session == null) return;
+        try { if (session.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused) await session.TryPlayAsync(); }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { }
     }
 
     /// <summary>Shows Firefox over <paramref name="screenBounds"/> (physical pixels), above STREAM.</summary>
@@ -233,6 +278,7 @@ internal sealed class FirefoxHost : IDisposable
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int max);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);

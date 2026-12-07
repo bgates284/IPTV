@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Still Life</title>
+<!-- Still Life in 3D: its own page, so the web app (in an iframe) and the desktop app (in WebView2) share one game.
+     Query: accent=RRGGBB (theme colour), best=N (best score kept by the host). -->
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+<style>
+  :root { --accent: #00f2fe; --ink: #fff; --muted: #8c92ac; --panel: rgba(15, 17, 26, 0.86); --pink: #ff4d8d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0f111a; color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #gl { touch-action: none; outline: none; cursor: crosshair; }
+  #ui { pointer-events: none; }
+  #hud { position: absolute; inset: 14px 20px auto; display: grid; grid-template-columns: 1fr auto 1fr; align-items: start; pointer-events: none; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+  #score { font-size: 26px; font-weight: 700; }
+  #mid { color: var(--muted); font-size: 14px; padding-top: 8px; text-align: center; }
+  #right { justify-self: end; text-align: right; }
+  #gun { font-size: 16px; font-weight: 700; white-space: nowrap; }
+  #flow { width: 110px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.14); margin: 8px 0 0 auto; overflow: hidden; }
+  #flow i { display: block; height: 100%; width: 3%; background: var(--accent); }
+  #banner { position: absolute; left: 0; right: 0; top: calc(50% - 46px); padding: 14px 0; background: rgba(10, 12, 20, 0.6); text-align: center; pointer-events: none; }
+  #banner b { display: block; font-size: 34px; }
+  #banner span { color: var(--muted); font-size: 14px; }
+  #card { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; background: rgba(10, 12, 20, 0.72); padding: 20px; }
+  #card h1 { margin: 0 0 6px; font-size: 40px; line-height: 1.1; }
+  #card p { margin: 0 0 8px; color: #d2d6e4; font-size: 18px; }
+  #card .hint { color: var(--muted); font-size: 14px; }
+  #card .keys { margin: 14px auto 0; display: grid; grid-template-columns: max-content max-content; gap: 4px 14px; text-align: left; color: var(--muted); font-size: 13px; }
+  #card .keys b { color: #d2d6e4; font-weight: 600; }
+  #card button { margin: 16px auto 0; font: 600 16px "Segoe UI", system-ui, sans-serif; color: #0f111a; background: var(--accent); border: 0; border-radius: 10px; min-height: 44px; padding: 0 26px; cursor: pointer; }
+  #card button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #card.new-best p { color: var(--accent); }
+  [hidden] { display: none !important; }
+  .touch { position: absolute; right: 14px; bottom: 14px; display: none; gap: 10px; }
+  .touch button { min-width: 72px; height: 52px; border: 0; border-radius: 14px; background: rgba(40, 45, 66, 0.85); color: #fff; font: 600 15px "Segoe UI", system-ui, sans-serif; touch-action: none; }
+  @media (pointer: coarse) { .touch { display: flex; } .keys.mouse { display: none !important; } }
+  @media (pointer: fine) { .touch-hint { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="Still Life"></canvas>
+<canvas id="ui"></canvas>
+<div id="hud" hidden>
+  <div id="score">0</div>
+  <div id="mid">Room 1</div>
+  <div id="right"><div id="gun">Pistol 8</div><div id="flow"><i></i></div></div>
+</div>
+<div id="banner" hidden><b id="banner-title">Room 1 cleared</b><span>Next room in a moment</span></div>
+<div id="card">
+  <h1 id="card-title">Still Life</h1>
+  <p id="card-line">Loading…</p>
+  <div class="hint" id="card-hint"></div>
+  <div class="keys mouse" id="card-keys">
+    <b>WASD or arrows</b><span>Move</span>
+    <b>Mouse, click</b><span>Aim and shoot (hold to keep firing)</span>
+    <b>Right-click or Q</b><span>Throw your gun: it stuns and disarms</span>
+    <b>E</b><span>Swap for a dropped gun</span>
+    <b>V</b><span>Change view: overhead, first person, third person (the mouse looks around)</span>
+    <b>P</b><span>Pause</span>
+    <b>Esc</b><span>Back to Games</span>
+  </div>
+  <p class="hint touch-hint" id="card-touch">Drag on the left to move. Tap elsewhere to shoot there.</p>
+  <button id="card-button" hidden>Start</button>
+</div>
+<div class="touch"><button id="t-throw" type="button">Throw</button><button id="t-view" type="button">View</button></div>
+<script type="module" src="./game.js"></script>
+</body>
+</html>

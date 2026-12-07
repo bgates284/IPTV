@@ -3,7 +3,10 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <ApplicationIcon>Assets\stream.ico</ApplicationIcon>
-    <TargetFramework>net9.0-windows</TargetFramework>
+    <!-- The Windows 10 SDK version gives access to Windows' media controls (pausing YouTube; see FirefoxHost). -->
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <WindowsSdkPackageVersion>10.0.19041.57</WindowsSdkPackageVersion>
+    <UseRidGraph>true</UseRidGraph>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -21,11 +24,28 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\stream.ico" LogicalName="Stream.AppIcon" />
+    <!-- Still Life and Headcount (3D) are web pages shared with STREAM.Web; the desktop app shows them in WebView2. The files
+         travel inside the single-file exe and are extracted with the rest of its content at start-up. -->
+    <Content Include="..\STREAM.Web\wwwroot\games\still-life\**\*" Link="games\still-life\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\STREAM.Web\wwwroot\games\headcount\**\*" Link="games\headcount\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Radio visuals: the web app's visualizer page, shown in WebView2 by RadioVisualsHost. -->
+    <Content Include="..\STREAM.Web\wwwroot\visuals\**\*" Link="web\visuals\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\STREAM.Web\wwwroot\js\visualizer.js" Link="web\js\visualizer.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="LibVLCSharp" Version="3.9.4" />
+    <!-- On the Windows 10 framework LibVLCSharp also brings in the Windows App SDK for its WinUI player, which this
+         WinForms app doesn't use and which breaks single-file publishing; leave it out. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.5.240627000" ExcludeAssets="all" />
     <PackageReference Include="LibVLCSharp.WinForms" Version="3.9.4" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.21" />
   </ItemGroup>
 
-  
+  <!-- WebView2's package also adds its WPF control; this is a WinForms app, and that reference clashes over WindowsBase. -->
+  <Target Name="DropWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 </Project>

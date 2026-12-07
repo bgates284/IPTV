@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Headcount</title>
+<!-- Headcount in 3D: its own page, shared by the web app (in an iframe) and the desktop app (in WebView2), like
+     Still Life, whose copy of three.js it uses. Query: accent=RRGGBB (theme colour), best=N (best score kept by the host). -->
+<script type="importmap">
+{ "imports": { "three": "../still-life/vendor/three/three.module.min.js", "three/addons/": "../still-life/vendor/three/addons/" } }
+</script>
+<style>
+  :root { --accent: #00f2fe; --ink: #fff; --muted: #a3a9c4; --pink: #ff4d8d; --gold: #ffcf4d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #07050f; color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+  .layer { position: absolute; inset: 0; pointer-events: none; }
+  #vignette { background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%); }
+  #hurt { background: radial-gradient(ellipse at center, transparent 40%, rgba(255, 40, 80, 0.55) 100%); opacity: 0; }
+  #hud { position: absolute; inset: 14px 20px auto; display: grid; grid-template-columns: 1fr auto 1fr; align-items: start; pointer-events: none; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.7); }
+  #score { font-size: 30px; font-weight: 800; letter-spacing: 0.5px; }
+  #level { color: var(--muted); font-size: 14px; }
+  #streak { margin-top: 4px; font-weight: 800; font-size: 18px; color: var(--gold); opacity: 0; transition: opacity 0.2s; }
+  #streak.on { opacity: 1; }
+  #mid { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 6px; }
+  #track { position: relative; width: min(340px, 40vw); height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.14); }
+  #track i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 4px; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  #track b { position: absolute; right: -16px; top: -5px; width: 18px; height: 18px; border-radius: 50%; background: var(--pink); box-shadow: 0 0 10px var(--pink); }
+  #bossbar { width: min(420px, 50vw); display: none; text-align: center; font-size: 12px; letter-spacing: 3px; color: #ffd0dc; font-weight: 700; }
+  #bossbar div { height: 12px; margin-top: 3px; border-radius: 6px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+  #bossbar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #ff2d6f, #ff8a5a); box-shadow: 0 0 14px #ff2d6f; }
+  #right { justify-self: end; text-align: right; }
+  #gun { font-size: 18px; font-weight: 800; }
+  #powers { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; margin-top: 6px; }
+  .chip { min-width: 120px; padding: 3px 10px; border-radius: 10px; font-size: 13px; font-weight: 700; background: rgba(10, 10, 24, 0.6); border: 1px solid currentColor; position: relative; overflow: hidden; }
+  .chip i { position: absolute; left: 0; bottom: 0; height: 2px; background: currentColor; }
+  .badge { position: absolute; transform: translate(-50%, -100%); padding: 1px 10px; border-radius: 11px; font-weight: 800; font-size: 15px; color: #0b0d16; white-space: nowrap; box-shadow: 0 0 14px rgba(0, 0, 0, 0.4); }
+  .pop { position: absolute; transform: translate(-50%, -50%); font-weight: 900; white-space: nowrap; text-shadow: 0 0 12px currentColor, 0 2px 4px #000; }
+  #banner { position: absolute; left: 0; right: 0; top: calc(50% - 60px); padding: 18px 0; background: linear-gradient(90deg, transparent, rgba(8, 6, 18, 0.75) 20%, rgba(8, 6, 18, 0.75) 80%, transparent); text-align: center; pointer-events: none; }
+  #banner b { display: block; font-size: 42px; letter-spacing: 2px; text-shadow: 0 0 20px var(--accent); }
+  #banner span { color: var(--muted); font-size: 15px; }
+  #banner.danger b { color: #ff5a86; text-shadow: 0 0 24px #ff2d6f; }
+  #card { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; background: radial-gradient(ellipse at center, rgba(8, 6, 18, 0.55), rgba(8, 6, 18, 0.85)); padding: 20px; }
+  #logo { width: min(540px, 80vw); height: auto; margin: 0 auto 4px; overflow: visible; }
+  @media (max-height: 860px) { #logo { width: min(400px, 64vw); } #card .keys { font-size: 12px; gap: 1px 12px; margin-top: 8px; } #card p { font-size: 16px; } #card button { margin-top: 10px; } }
+  #logo .accent-stop { stop-color: var(--accent); }
+  #heads circle { fill: var(--accent); animation: march 1.2s ease-in-out infinite; }
+  #heads circle:nth-child(2n) { animation-delay: 0.15s; }
+  #heads circle:nth-child(3n) { animation-delay: 0.3s; }
+  @keyframes march { 50% { transform: translateY(-3px); } }
+  #sound { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  #card h1 { margin: 0 0 6px; font-size: 56px; line-height: 1.05; letter-spacing: 2px; font-weight: 900; text-shadow: 0 0 28px var(--accent); }
+  #card p { margin: 0 0 8px; color: #dfe3f2; font-size: 18px; }
+  #card .hint { color: var(--muted); font-size: 14px; }
+  #card .keys { margin: 14px auto 0; display: grid; grid-template-columns: max-content max-content; gap: 4px 14px; text-align: left; color: var(--muted); font-size: 13px; }
+  #card .keys b { color: #dfe3f2; font-weight: 600; }
+  #card button { margin: 18px auto 0; font: 700 17px "Segoe UI", system-ui, sans-serif; color: #0b0d16; background: var(--accent); border: 0; border-radius: 12px; min-height: 46px; padding: 0 30px; cursor: pointer; box-shadow: 0 0 24px var(--accent); }
+  #card button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #card.new-best p { color: var(--accent); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="Headcount"></canvas>
+<div class="layer" id="vignette"></div>
+<div class="layer" id="hurt"></div>
+<div class="layer" id="marks"></div>
+<div id="hud" hidden>
+  <div><div id="score">0</div><div id="level">Level 1</div><div id="streak">Streak ×1.0</div></div>
+  <div id="mid"><div id="track"><i></i><b></b></div><div id="bossbar">THE WARDEN<div><i></i></div></div></div>
+  <div id="right"><div id="gun">Pistol</div><div id="powers"></div><div id="sound">Sound on · M</div></div>
+</div>
+<div id="banner" hidden><b id="banner-title">Level 1 cleared</b><span id="banner-line">Next road in a moment</span></div>
+<div id="card">
+  <svg id="logo" viewBox="0 0 640 250" role="img" aria-label="Headcount">
+    <defs>
+      <linearGradient id="chrome" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#ffffff"/><stop offset="0.48" stop-color="#d9def2"/><stop offset="0.52" stop-color="#7e86aa"/><stop offset="1" stop-color="#e9ecfa"/>
+      </linearGradient>
+      <linearGradient id="neon" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" class="accent-stop"/><stop offset="1" stop-color="#ff4d8d"/>
+      </linearGradient>
+      <filter id="glow" x="-20%" y="-40%" width="140%" height="180%"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    </defs>
+    <!-- The squad, as heads in an arrowhead formation pointing up the road. -->
+    <g id="heads" filter="url(#glow)">
+      <circle cx="320" cy="14" r="8"/>
+      <circle cx="304" cy="34" r="8"/><circle cx="336" cy="34" r="8"/>
+      <circle cx="288" cy="54" r="8"/><circle cx="320" cy="54" r="8"/><circle cx="352" cy="54" r="8"/>
+      <circle cx="272" cy="74" r="8"/><circle cx="304" cy="74" r="8"/><circle cx="336" cy="74" r="8"/><circle cx="368" cy="74" r="8"/>
+    </g>
+    <g transform="translate(320 160) skewX(-10)" font-family="Segoe UI, system-ui, sans-serif" font-weight="900" text-anchor="middle">
+      <text y="0" font-size="84" fill="none" stroke="url(#neon)" stroke-width="10" filter="url(#glow)" letter-spacing="2">HEADCOUNT</text>
+      <text y="0" font-size="84" fill="url(#chrome)" letter-spacing="2">HEADCOUNT</text>
+    </g>
+    <g font-family="Segoe UI, system-ui, sans-serif" font-weight="800" font-size="16" text-anchor="middle">
+      <rect x="120" y="196" width="60" height="30" rx="6" fill="rgba(70,170,255,0.25)" stroke="#46aaff" stroke-width="2"/><text x="150" y="217" fill="#fff">×2</text>
+      <text x="320" y="217" fill="#a3a9c4" letter-spacing="6">SQUAD RUNNER</text>
+      <rect x="460" y="196" width="60" height="30" rx="6" fill="rgba(255,60,110,0.25)" stroke="#ff3c6e" stroke-width="2"/><text x="490" y="217" fill="#fff">÷2</text>
+    </g>
+  </svg>
+  <h1 id="card-title" hidden>HEADCOUNT</h1>
+  <p id="card-line">Lead your squad down the neon road and take down the Warden.</p>
+  <div class="hint" id="card-hint">Press Space to start</div>
+  <div class="keys" id="card-keys">
+    <b>← → or A D, or the mouse</b><span>Steer (on a touch screen, drag)</span>
+    <b>Gates</b><span>Run through the better one; shoot a gate to raise its number. A “?” gate is a gamble: shoot it to reveal it</span>
+    <b>Recruits and gems</b><span>Run into stray soldiers to sign them up; sweep up gem trails for points</span>
+    <b>Crates</b><span>Shoot them open for a bigger gun</span>
+    <b>Orbs</b><span>Frenzy (gold), Shield (blue), Airstrike (pink)</span>
+    <b>Saws, turrets, barrels</b><span>Dodge them, or shoot turrets and barrels first</span>
+    <b>M</b><span>Sound on or off</span>
+    <b>P</b><span>Pause</span>
+    <b>Esc</b><span>Back to Games</span>
+  </div>
+  <button id="card-button" type="button">Play</button>
+</div>
+<script type="module" src="game.js"></script>
+</body>
+</html>

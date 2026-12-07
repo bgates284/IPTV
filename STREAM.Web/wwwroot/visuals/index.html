@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radio visuals</title>
+<!-- The desktop app's radio visuals (RadioVisualsHost, in WebView2). The app plays the station with VLC, listens
+     to what the speakers play and sends each frame here as a "frame" message; the drawing is the web app's own
+     (../js/visualizer.js). Messages from the app: frame, style, station. To the app: ready, toggle (double-click). -->
+<style>
+  :root { --accent: #00f2fe; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05060e; color: #fff; font-family: "Segoe UI", system-ui, sans-serif; user-select: none; }
+  #visuals { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #station { position: absolute; left: 24px; bottom: 22px; display: flex; flex-direction: column; gap: 6px; }
+  #logo { width: 64px; height: 64px; border-radius: 14px; background: #1b1f2e; display: flex; align-items: center; justify-content: center; overflow: hidden; font-size: 22px; color: #9aa3c0; }
+  #logo img { width: 80%; height: 80%; object-fit: contain; }
+  #name { font-size: 18px; text-shadow: 0 1px 6px #000; }
+  #meta { font-size: 13px; color: #9aa3c0; text-shadow: 0 1px 6px #000; }
+</style>
+</head>
+<body>
+<canvas id="visuals"></canvas>
+<div id="station"><div id="logo"></div><div id="name"></div><div id="meta"></div></div>
+<script type="module">
+import { Visualizer } from "../js/visualizer.js";
+const $ = (id) => document.getElementById(id);
+const accent = new URLSearchParams(location.search).get("accent") || "";
+if (/^[0-9a-f]{6}$/i.test(accent)) document.documentElement.style.setProperty("--accent", "#" + accent);
+const visuals = new Visualizer($("visuals"), null);
+const host = window.chrome?.webview;
+host?.addEventListener("message", (e) => {
+  const m = e.data;
+  if (m.type === "frame") visuals.feed(m.f, m.w);
+  else if (m.type === "style") visuals.start(m.style, true);
+  else if (m.type === "station") {
+    $("name").textContent = m.name || ""; $("meta").textContent = m.meta || "";
+    const initials = (m.name || "").split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join("") || "♫";
+    $("logo").textContent = initials;
+    if (m.logo) { const img = new Image(); img.referrerPolicy = "no-referrer"; img.onload = () => $("logo").replaceChildren(img); img.src = m.logo; }
+  }
+});
+addEventListener("dblclick", () => host?.postMessage({ type: "toggle" }));
+addEventListener("keydown", (e) => { if (e.key === "Escape" || e.key === "F11") host?.postMessage({ type: "key", key: e.key }); });
+host?.postMessage({ type: "ready" });
+</script>
+</body>
+</html>

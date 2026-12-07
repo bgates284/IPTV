@@ -1,0 +1,320 @@
+// Series and movie details pages (SeriesBrowser / MovieBrowser / TitleOverview in the desktop app):
+// poster and key facts on the left; title, description, cast and watch buttons on the right.
+// Series also have an episode table filtered by season.
+import { formatTime, initials, isExactMovieMatch, normalize, resolveSeries, resumeTarget, seasonLabel, firstEpisode } from "./catalog.js";
+import { Picker } from "./grid.js";
+import { imageUrl } from "./net.js";
+import * as meta from "./metadata.js";
+
+const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children.filter((c) => c != null)); return e; };
+const button = (text, onClick, cls = "btn") => { const b = el("button", { className: cls, type: "button", textContent: text }); b.addEventListener("click", onClick); return b; };
+const year = (date) => (date ?? "").slice(0, 4);
+
+export class Details {
+  constructor(root, { history, settings, onBack, onPlay, onResume, onFavorite }) {
+    Object.assign(this, { root, history, settings, onBack, onPlay, onResume, onFavorite });
+    this.server = false; this.version = 0; this.item = null; this.mode = null;
+  }
+  get visible() { return !this.root.hidden; }
+  hide() { this.cancel(); this.root.hidden = true; this.root.replaceChildren(); this.item = null; this.mode = null; this.episodesPage = null; this.table = null; }
+  cancel() { this.version++; this.abort?.abort(); this.abort = new AbortController(); this.observer?.disconnect(); }
+  img(url) { return imageUrl(url, this.server); }
+
+  // ---- Shared layout --------------------------------------------------------------------------------------
+  build(headerButtons) {
+    this.cancel();
+    this.header = el("div", { className: "details-header" }, ...headerButtons);
+    this.poster = el("div", { className: "poster-box" });
+    this.facts = el("div", { className: "facts" });
+    this.title = el("h2");
+    this.description = el("div", { className: "description" });
+    this.cast = el("div", { className: "cast" });
+    this.actions = el("div", { className: "actions" });
+    this.attribution = el("div", { className: "attribution" });
+    this.overview = el("div", { className: "overview" },
+      el("div", { className: "column" }, this.poster, this.facts),
+      el("div", { className: "copy" }, this.title, this.description, this.cast, this.actions, this.attribution));
+    this.status = el("div", { className: "details-status" });
+    this.root.replaceChildren(this.header, this.overview, this.status);
+    this.root.hidden = false;
+  }
+  setPoster(url, label) {
+    const fallback = () => this.poster.replaceChildren(label);
+    if (!url) { fallback(); return; }
+    const img = el("img", { alt: "", referrerPolicy: "no-referrer" });
+    img.onerror = () => { if (this.posterFallback && img.dataset.fallback !== "1" && this.posterFallback !== url) { img.dataset.fallback = "1"; img.src = this.img(this.posterFallback); } else fallback(); };
+    img.src = this.img(url);
+    this.poster.replaceChildren(img);
+  }
+  setFacts(lines) { this.facts.replaceChildren(...lines.filter((l) => l && l.trim()).flatMap((l, i) => i ? [el("br"), l] : [l])); }
+  showCast(members) {
+    const version = this.version;
+    this.cast.replaceChildren(...members.slice(0, 40).map((m) => {
+      const photo = el("div", { className: "photo", textContent: initials(m.name) });
+      const set = (url) => { if (!url) return; const img = el("img", { alt: "", referrerPolicy: "no-referrer", loading: "lazy" }); img.onerror = () => img.remove(); img.src = this.img(url); photo.replaceChildren(img); };
+      if (m.photo) set(m.photo); else m.lookup = set;
+      return el("div", { className: "cast-member", title: m.character ? `${m.name} as ${m.character}` : m.name }, photo, el("div", { textContent: m.name }), m.character ? el("div", { className: "character", textContent: m.character }) : null);
+    }));
+    // Headshots for names without one (OMDb lists names only), looked up one at a time.
+    (async () => {
+      for (const m of members.slice(0, 24)) {
+        if (!m.lookup) continue;
+        try { const url = await meta.personPhoto(m.name, this.abort.signal); if (version !== this.version) return; m.lookup(url); }
+        catch { return; }
+      }
+    })();
+  }
+  setAttribution(provider, url) {
+    const link = (text, href) => el("a", { href, target: "_blank", rel: "noopener", textContent: text });
+    this.attribution.replaceChildren(...(provider === "OMDb"
+      ? ["Information from ", link("OMDb", "https://www.omdbapi.com/"), " (CC BY-NC 4.0)", url ? " · " : "", url ? link("IMDb page", url) : ""]
+      : provider === "TVmaze" ? ["Information from ", link("TVmaze", url || "https://www.tvmaze.com/"), " (CC BY-SA)"] : []));
+  }
+
+  // ---- Movies ---------------------------------------------------------------------------------------------
+  showMovie(movie) {
+    this.mode = "movie"; this.item = movie; this.posterFallback = movie.artworkUrl;
+    this.matchPicker = new Picker(el("div", { className: "picker" }), { onChange: (label) => this.chooseMovie(label) });
+    this.matchPicker.el.hidden = true;
+    this.build([button("‹  Library", () => this.onBack()), button("Match movie", () => this.loadMovie(true)), el("div", { className: "grow" }), this.matchPicker.el]);
+    this.favorite = button("", () => { this.onFavorite(this.item); this.refreshFavorite(); });
+    this.resume = button("▶  Resume", () => { const t = resumeTarget(this.item, this.history.get(this.item)); if (t.item) this.onResume(t.item, t.position); });
+    this.watch = button("▶  Watch movie", () => this.onPlay(this.item));
+    this.actions.append(this.favorite, this.resume, this.watch);
+    this.title.textContent = movie.name; this.setPoster(movie.artworkUrl, "MOVIE"); this.setFacts([]); this.showCast([]);
+    this.description.textContent = "Loading description…";
+    this.refreshFavorite(); this.refreshProgress(); this.loadMovie(false);
+  }
+  async loadMovie(force) {
+    this.cancel(); const version = this.version, signal = this.abort.signal, movie = this.item;
+    if (!meta.omdbConfigured()) {
+      this.description.textContent = "No movie description is available yet.\n\nYou can watch this movie or add it to Favorites. A free OMDb key in Settings enables descriptions, cast, ratings, and other movie information.";
+      this.status.textContent = "Playlist artwork and playback are available."; return;
+    }
+    this.status.textContent = "Loading movie information…";
+    try {
+      const id = meta.rememberedMovie(movie);
+      if (id && !force) { await this.movieDetails(id, version, signal); return; }
+      this.movieMatches = await meta.omdbSearchMovies(movie.name, signal);
+      if (version !== this.version) return;
+      const labels = this.movieMatches.map((m) => `${m.name} (${m.year}) · ${m.imdbId}`);
+      this.matchPicker.setChoices(labels, "Choose movie match"); this.matchPicker.el.hidden = !labels.length;
+      const exact = this.movieMatches.filter((m) => isExactMovieMatch(movie.name, m));
+      if (exact.length === 1) { meta.rememberMovie(movie, exact[0].imdbId); this.matchPicker.selectChoice(labels[this.movieMatches.indexOf(exact[0])]); await this.movieDetails(exact[0].imdbId, version, signal); }
+      else {
+        this.status.textContent = labels.length ? "Choose the matching movie above. Watch and Favorites are available." : "No movie match found. Watch and Favorites are available.";
+        this.description.textContent = labels.length ? "Select the matching movie above to see its description, cast, rating, and other details." : "No movie description was found. You can still watch this movie or add it to Favorites.";
+      }
+    } catch (e) {
+      if (version !== this.version || signal.aborted) return;
+      this.status.textContent = (e.message?.startsWith("OMDb") || e.message?.includes("allowance") ? e.message + " " : "Movie metadata unavailable. ") + "Watch and Favorites are available.";
+      this.description.textContent = "No movie description could be loaded. You can still watch this movie or add it to Favorites.";
+    }
+  }
+  async chooseMovie(label) {
+    const match = this.movieMatches?.find((m) => `${m.name} (${m.year}) · ${m.imdbId}` === label);
+    if (!match) return;
+    meta.rememberMovie(this.item, match.imdbId);
+    this.cancel(); await this.movieDetails(match.imdbId, this.version, this.abort.signal).catch(() => { this.status.textContent = "Movie information unavailable. Playback remains available."; });
+  }
+  async movieDetails(id, version, signal) {
+    const r = await meta.omdbMovieDetails(id, signal);
+    if (version !== this.version) return;
+    this.title.textContent = r.name + (r.year ? ` (${r.year})` : "");
+    this.description.textContent = r.description || "No description available.";
+    const f = (l) => meta.fact(r.facts, l), rating = f("IMDb rating");
+    this.setFacts([f("Genres").replaceAll(", ", "  ·  "), [f("Certificate"), f("Runtime")].filter(Boolean).join("  ·  "), f("Released"), rating ? "★  " + rating : ""]);
+    this.showCast(r.castMembers);
+    if (r.poster) this.setPoster(r.poster, "MOVIE");
+    this.setAttribution("OMDb", `https://www.imdb.com/title/${id}/`);
+    this.status.textContent = "";
+  }
+
+  // ---- Series ---------------------------------------------------------------------------------------------
+  showSeries(series) {
+    this.mode = "series"; this.item = series; this.posterFallback = series.artworkUrl; this.metadata = null; this.attempted = new Set();
+    this.matchPicker = new Picker(el("div", { className: "picker" }), { onChange: (label) => this.chooseSeries(label) });
+    this.matchPicker.el.hidden = true;
+    this.favorite = button("", () => { this.onFavorite(this.item); this.refreshFavorite(); });
+    this.build([button("‹  All series", () => this.onBack()), button("Match show", () => this.findSeries(true)), this.favorite, el("div", { className: "grow" }), this.matchPicker.el]);
+    this.watch = button("▶  Watch from start", () => { const first = firstEpisode(this.item.episodes); if (first) this.onPlay(first); });
+    this.resume = button("Resume", () => { const t = resolveSeries(this.item, this.history.get(this.item)); if (t.item) this.onResume(t.item, t.position); });
+    this.actions.append(button("All episodes", () => this.showEpisodes()), this.watch, this.resume);
+    this.title.textContent = series.name; this.setPoster(series.artworkUrl, "SERIES"); this.showCast([]);
+    this.description.textContent = "Loading description…"; this.setFacts([this.episodeCounts()]);
+    this.refreshFavorite(); this.refreshProgress(); this.findSeries(false);
+  }
+  episodeCounts() {
+    const eps = this.item.episodes, seasons = new Set(eps.filter((e) => e.seasonNumber > 0).map((e) => e.seasonNumber)).size;
+    const text = eps.length === 1 ? "1 episode" : `${eps.length} episodes`;
+    return seasons === 0 ? text : (seasons === 1 ? "1 season" : `${seasons} seasons`) + "  ·  " + text;
+  }
+  async findSeries(force) {
+    this.cancel(); const version = this.version, signal = this.abort.signal, series = this.item;
+    const preferOmdb = this.settings().metadataSource === "OMDb" && meta.omdbConfigured();
+    this.warning = "";
+    try {
+      if (!force && preferOmdb && meta.rememberedOmdbSeries(series)) return await this.seriesDetails({ provider: "OMDb", imdbId: meta.rememberedOmdbSeries(series) }, version, signal);
+      if (!force && !preferOmdb && meta.rememberedTvmaze(series) != null) return await this.seriesDetails({ provider: "TVmaze", id: meta.rememberedTvmaze(series) }, version, signal);
+      let found = [];
+      if (preferOmdb) {
+        try { found = await meta.omdbSearchSeries(series.name, signal); }
+        catch (e) { if (signal.aborted) return; this.warning = (e.message || "OMDb unavailable") + " · Using TVmaze."; }
+      }
+      if (!found.length) found = await meta.tvmazeSearch(series.name, signal);
+      if (version !== this.version) return;
+      this.seriesMatches = found;
+      this.matchPicker.setChoices(found.map(meta.matchLabel), "Choose metadata match"); this.matchPicker.el.hidden = !found.length;
+      const exact = found.filter((m) => normalize(m.name) === normalize(series.name));
+      if (exact.length === 1) { meta.rememberSeries(series, exact[0]); this.matchPicker.selectChoice(meta.matchLabel(exact[0])); await this.seriesDetails(exact[0], version, signal); }
+      else this.noDetails(found.length ? "Choose a metadata match above. Playback is available now." : "No metadata match found. Playlist episodes are available.");
+    } catch {
+      if (version === this.version && !signal.aborted) this.noDetails("Metadata unavailable. You can still watch playlist episodes.");
+    }
+  }
+  async chooseSeries(label) {
+    const match = this.seriesMatches?.find((m) => meta.matchLabel(m) === label);
+    if (!match) return;
+    meta.rememberSeries(this.item, match);
+    this.cancel(); await this.seriesDetails(match, this.version, this.abort.signal).catch(() => this.noDetails("Metadata unavailable. Playlist episodes remain playable."));
+  }
+  async seriesDetails(ref, version, signal) {
+    const r = ref.provider === "OMDb" ? await meta.omdbSeriesDetails(ref.imdbId, signal) : await meta.tvmazeDetails(ref.id, signal);
+    if (version !== this.version) return;
+    this.metadata = r;
+    this.description.textContent = r.description || "No description available.";
+    const f = (l) => meta.fact(r.facts, l);
+    const years = r.provider === "OMDb" ? (r.premiered || "").replace("–", " – ")
+      : year(r.premiered) ? year(r.premiered) + (year(f("Ended")) ? (year(f("Ended")) === year(r.premiered) ? "" : " – " + year(f("Ended"))) : f("Status") === "Running" ? " – present" : "") : "";
+    const rating = ["TVmaze rating", "IMDb rating"].map(f).find(Boolean) ?? "";
+    this.setFacts([f("Genres").replaceAll(", ", "  ·  "), f("Network"), this.episodeCounts(), years, rating ? "★  " + rating : ""]);
+    this.showCast(r.castMembers);
+    if (r.poster) this.setPoster(r.poster, "SERIES");
+    this.setAttribution(r.provider, r.sourceUrl);
+    this.status.textContent = this.warning;
+    if (this.table) this.fillTable();
+  }
+  noDetails(message) { this.status.textContent = message; if (!this.metadata) this.description.textContent = "No description available."; }
+
+  refreshFavorite() {
+    if (!this.favorite || !this.item) return;
+    this.favorite.textContent = this.item.favorite ? "★  In Favorites" : "☆  Add to Favorites";
+    this.favorite.classList.toggle("active", !!this.item.favorite);
+  }
+  refreshProgress() {
+    if (!this.item) return;
+    const progress = this.history.get(this.item);
+    if (this.mode === "movie") {
+      const t = resumeTarget(this.item, progress);
+      this.resume.hidden = !t.item; this.resume.textContent = t.item ? `▶  Resume from ${formatTime(t.position)}` : "▶  Resume";
+      this.resume.classList.toggle("active", !!t.item); this.watch.classList.toggle("active", !t.item);
+      this.watch.textContent = t.item ? "▶  Watch from start" : progress?.completed ? "▶  Watch again" : "▶  Watch movie";
+    } else if (this.mode === "series") {
+      const t = resolveSeries(this.item, progress), eps = this.item.episodes;
+      this.resume.disabled = !t.item;
+      this.resume.textContent = t.item ? `▶  Resume S${t.item.seasonNumber ?? "?"} E${t.item.episodeNumber ?? "?"} · ${formatTime(t.position)}` : progress?.completed ? "Series completed" : "No saved progress";
+      this.resume.classList.toggle("active", !!t.item); this.watch.classList.toggle("active", !t.item);
+      this.watch.textContent = eps.some((e) => e.seasonNumber === 1 && e.episodeNumber === 1) ? "▶  Watch S1 E1" : "▶  Watch first available";
+      this.watch.disabled = !eps.length;
+    }
+  }
+
+  // ---- Episode table --------------------------------------------------------------------------------------
+  showEpisodes() {
+    const eps = this.item.episodes;
+    const seasons = [...new Set(eps.map((e) => e.seasonNumber))].sort((a, b) => (a ?? Infinity) - (b ?? Infinity)).map(seasonLabel);
+    this.seasonPicker = new Picker(el("div", { className: "picker" }), { onChange: () => this.fillTable(), align: "left" });
+    this.seasonPicker.setChoices(seasons, "All seasons");
+    if (seasons.length > 1) this.seasonPicker.selectChoice(seasons[0]);
+    this.table = el("tbody");
+    this.info = el("div", { className: "episode-info", textContent: "Select an episode for its details." });
+    const head = el("tr", {}, ...["Season", "Episode", "Title", "Description", "Rating", "Air date", "Minutes", "Cast"].map((h) => el("th", { textContent: h })));
+    this.tableWrap = el("div", { className: "episode-table-wrap" }, el("table", { className: "episodes-table" }, el("thead", {}, head), this.table));
+    this.episodesPage = el("div", { className: "episodes" },
+      el("div", { className: "episodes-header" }, button("‹  Series details", () => this.closeEpisodes()), this.seasonPicker.el, button("▶  Play episode", () => this.playSelected())),
+      this.tableWrap, this.info);
+    this.overview.hidden = true; this.overview.after(this.episodesPage);
+    this.table.addEventListener("click", (e) => {
+      const tr = e.target.closest("tr"); if (!tr) return;
+      const i = Number(tr.dataset.i);
+      // Touch has no double-click: tapping the selected episode again plays it.
+      if (matchMedia("(pointer: coarse)").matches && i === this.selectedRow) { this.playSelected(); return; }
+      this.selectRow(i);
+    });
+    this.table.addEventListener("dblclick", (e) => { const tr = e.target.closest("tr"); if (tr) { this.selectRow(Number(tr.dataset.i)); this.playSelected(); } });
+    this.tableWrap.tabIndex = 0;
+    this.tableWrap.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") this.playSelected();
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") this.selectRow(Math.max(0, Math.min(this.rows.length - 1, (this.selectedRow ?? -1) + (e.key === "ArrowDown" ? 1 : -1))), true);
+      else return;
+      e.preventDefault();
+    });
+    this.fillTable(); this.tableWrap.focus();
+    this.onEpisodes?.(true);
+  }
+  closeEpisodes() { if (!this.episodesPage) return; this.onEpisodes?.(false); this.observer?.disconnect(); this.episodesPage?.remove(); this.episodesPage = null; this.table = null; this.overview.hidden = false; this.refreshProgress(); }
+  get episodesOpen() { return !!this.episodesPage; }
+  episodeInfo(ep) { return this.metadata?.episodes.find((m) => m.season === ep.seasonNumber && m.number === ep.episodeNumber && m.number != null) ?? null; }
+  fillTable() {
+    if (!this.table) return;
+    const selected = this.seasonPicker.selected;
+    this.rows = this.item.episodes.filter((e) => selected === "All seasons" || seasonLabel(e.seasonNumber) === selected);
+    this.selectedRow = null;
+    this.table.replaceChildren(...this.rows.map((ep, i) => this.row(ep, i)));
+    this.info.textContent = "Select an episode for its details.";
+    this.watchRows();
+  }
+  row(ep, i) {
+    const info = this.episodeInfo(ep);
+    const rating = info?.rating ? `${info.rating} / 10 (${info.ratingSource})` : this.metadata?.provider === "OMDb" && !info ? "Loading…" : "—";
+    const tr = el("tr", {},
+      el("td", { className: "sn", textContent: ep.seasonNumber ?? "?" }), el("td", { className: "en", textContent: ep.episodeNumber ?? "?" }),
+      el("td", { className: "ep", textContent: `S${ep.seasonNumber ?? "?"} E${ep.episodeNumber ?? "?"}` }),
+      el("td", { className: "ttl", textContent: info?.name || ep.episodeTitle || ep.name }),
+      el("td", { className: "desc" }, el("div", { textContent: info?.description || (this.metadata ? "No episode description available." : "Episode information unavailable.") })),
+      el("td", { className: "rt", textContent: rating }), el("td", { textContent: info?.airDate || "" }), el("td", { textContent: info?.runtime || "" }),
+      el("td", { textContent: info?.cast || "" }));
+    tr.dataset.i = i;
+    if (i === this.selectedRow) tr.classList.add("selected");
+    return tr;
+  }
+  selectRow(i, scroll = false) {
+    if (!this.rows?.[i]) return;
+    this.table.children[this.selectedRow]?.classList.remove("selected");
+    this.selectedRow = i; const tr = this.table.children[i]; tr.classList.add("selected");
+    if (scroll) tr.scrollIntoView({ block: "nearest" });
+    const info = this.episodeInfo(this.rows[i]);
+    this.info.textContent = (info?.description || "No episode description available.") + (info?.cast ? "\n\nCast: " + info.cast : "") + (info?.facts ? "\n\n" + info.facts : "");
+  }
+  playSelected() { if (this.selectedRow != null && this.rows[this.selectedRow]) this.onPlay(this.rows[this.selectedRow]); }
+
+  // OMDb episode details load only for rows on screen, one request at a time.
+  watchRows() {
+    this.observer?.disconnect();
+    if (this.metadata?.provider !== "OMDb") return;
+    this.queue = new Set();
+    this.observer = new IntersectionObserver((entries) => {
+      for (const e of entries) { const i = Number(e.target.dataset.i); if (e.isIntersecting) this.queue.add(i); else this.queue.delete(i); }
+      this.pump();
+    }, { root: this.tableWrap });
+    for (const tr of this.table.children) this.observer.observe(tr);
+  }
+  async pump() {
+    if (this.pumping) return;
+    this.pumping = true;
+    const version = this.version, show = this.metadata, signal = this.abort.signal;
+    try {
+      while (version === this.version && this.metadata === show && this.table) {
+        const i = [...this.queue].sort((a, b) => a - b).find((n) => { const ep = this.rows[n]; return ep && ep.seasonNumber != null && ep.episodeNumber != null && !this.episodeInfo(ep) && !this.attempted.has(`${ep.seasonNumber}:${ep.episodeNumber}`); });
+        if (i == null) break;
+        const ep = this.rows[i]; this.attempted.add(`${ep.seasonNumber}:${ep.episodeNumber}`);
+        try {
+          const info = await meta.omdbEpisode(show.imdbId, ep.seasonNumber, ep.episodeNumber, signal);
+          if (this.metadata !== show || !this.table) break;
+          show.episodes.push(info);
+        } catch (e) { if (signal.aborted) break; this.status.textContent = e.message || "Episode metadata unavailable. Playback remains available."; }
+        const tr = this.table?.children[i]; if (tr) { const fresh = this.row(ep, i); tr.replaceWith(fresh); this.observer.observe(fresh); if (i === this.selectedRow) this.selectRow(i); }
+      }
+    } finally { this.pumping = false; }
+  }
+}
