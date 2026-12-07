@@ -1,6 +1,3 @@
 .vs/
 bin/
 obj/
-# Mixamo characters and motions for Still Life: licensed for use in the game, not for sharing as raw files.
-# Download them again as described in STREAM.Web/wwwroot/games/still-life/models/README.md.
-STREAM.Web/wwwroot/games/still-life/models/*.fbx

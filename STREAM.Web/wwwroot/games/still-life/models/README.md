@@ -3,8 +3,25 @@
 Still Life loads its people from this folder. Every file is optional. A missing character is drawn as a
 simple stand-in figure, and a missing motion falls back to the run or idle motion, so the game always works.
 
-Get the files from [mixamo.com](https://www.mixamo.com) (free with an Adobe account) and save them here
-under exactly these names.
+The files are included in the repository, so a fresh clone is ready to play. They came from
+[mixamo.com](https://www.mixamo.com) (free with an Adobe account):
+
+| File | Mixamo source |
+| --- | --- |
+| `player.fbx` | Swat (character) |
+| `enemy.fbx` | The Boss (character) |
+| `idle.fbx` | Pistol Idle |
+| `run.fbx` | Pistol Run |
+| `run-back.fbx` | Pistol Run Backward |
+| `strafe-left.fbx` / `strafe-right.fbx` | Pistol Strafe (one file per direction) |
+| `shoot.fbx` | Shooting Pistol |
+| `throw.fbx` | Goalkeeper Overhand Throw |
+| `punch.fbx` | Standing Melee Punch |
+| `rush.fbx` | Standard Run |
+| `stunned.fbx` | Injured Stumble Idle |
+| `death.fbx` | Standing Death Backward 01 |
+
+To swap one, download a replacement as described below and save it under the same name.
 
 ## Characters
 
