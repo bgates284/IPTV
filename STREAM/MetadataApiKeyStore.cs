@@ -6,23 +6,24 @@ namespace STREAM;
 
 internal static class MetadataApiKeyStore
 {
-    private const string Target = "STREAM.IPTV/OMDb";
-    internal static string Read()
+    // One Windows Credential Manager entry per service: "OMDb" (the default) or "TMDb".
+    private static string Target(string service) => "STREAM.IPTV/" + service;
+    internal static string Read(string service = "OMDb")
     {
-        if (!CredRead(Target, 1, 0, out var pointer)) return "";
+        if (!CredRead(Target(service), 1, 0, out var pointer)) return "";
         try { var credential = Marshal.PtrToStructure<Credential>(pointer); return credential.BlobSize > 0 ? Marshal.PtrToStringUni(credential.Blob, (int)credential.BlobSize/2) ?? "" : ""; }
         finally { CredFree(pointer); }
     }
-    internal static void Save(string key)
+    internal static void Save(string key, string service = "OMDb")
     {
         key = key.Trim();
-        if (key.Length == 0) { if (!CredDelete(Target, 1, 0) && Marshal.GetLastWin32Error() != 1168) throw new Win32Exception(); return; }
+        if (key.Length == 0) { if (!CredDelete(Target(service), 1, 0) && Marshal.GetLastWin32Error() != 1168) throw new Win32Exception(); return; }
         byte[] bytes = Encoding.Unicode.GetBytes(key);
         var pointer = Marshal.AllocCoTaskMem(bytes.Length);
         try
         {
             Marshal.Copy(bytes, 0, pointer, bytes.Length);
-            var credential = new Credential { Type = 1, TargetName = Target, BlobSize = (uint)bytes.Length, Blob = pointer, Persist = 2, UserName = "OMDb" };
+            var credential = new Credential { Type = 1, TargetName = Target(service), BlobSize = (uint)bytes.Length, Blob = pointer, Persist = 2, UserName = service };
             if (!CredWrite(ref credential, 0)) throw new Win32Exception();
         }
         finally { Marshal.Copy(new byte[bytes.Length], 0, pointer, bytes.Length); Marshal.FreeCoTaskMem(pointer); Array.Clear(bytes); }

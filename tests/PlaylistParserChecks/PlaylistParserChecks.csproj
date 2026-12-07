@@ -7,5 +7,5 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../STREAM/PlaylistParser.cs" Link="PlaylistParser.cs" />
-  <Compile Include="../../STREAM/SeriesCatalog.cs" Link="SeriesCatalog.cs" /><Compile Include="../../STREAM/WatchHistory.cs" Link="WatchHistory.cs" /><Compile Include="../../STREAM/SeriesMetadataClient.cs" Link="SeriesMetadataClient.cs" /><Compile Include="../../STREAM/OmdbMetadataClient.cs" Link="OmdbMetadataClient.cs" /><Compile Include="../../STREAM/MovieCatalog.cs" Link="MovieCatalog.cs" /><Compile Include="../../STREAM/RadioDirectory.cs" Link="RadioDirectory.cs" /><Compile Include="../../STREAM/NewsDirectory.cs" Link="NewsDirectory.cs" /></ItemGroup>
+  <Compile Include="../../STREAM/SeriesCatalog.cs" Link="SeriesCatalog.cs" /><Compile Include="../../STREAM/WatchHistory.cs" Link="WatchHistory.cs" /><Compile Include="../../STREAM/SeriesMetadataClient.cs" Link="SeriesMetadataClient.cs" /><Compile Include="../../STREAM/OmdbMetadataClient.cs" Link="OmdbMetadataClient.cs" /><Compile Include="../../STREAM/MovieCatalog.cs" Link="MovieCatalog.cs" /><Compile Include="../../STREAM/RadioDirectory.cs" Link="RadioDirectory.cs" /><Compile Include="../../STREAM/NewsDirectory.cs" Link="NewsDirectory.cs" /><Compile Include="../../STREAM/LanguageDirectory.cs" Link="LanguageDirectory.cs" /></ItemGroup>
 </Project>

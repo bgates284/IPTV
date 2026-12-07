@@ -37,6 +37,8 @@ internal sealed class SeriesMetadata
     public string Name { get; set; } = "";
     public string Premiered { get; set; } = "";
     public string Poster { get; set; } = "";
+    /// <summary>A wide background image (TVmaze), used behind the details page; empty when there is none.</summary>
+    public string Backdrop { get; set; } = "";
     public string SourceUrl { get; set; } = "";
     public string Description { get; set; } = "";
     public string Facts { get; set; } = "";
@@ -107,12 +109,30 @@ internal sealed class SeriesMetadataClient : IDisposable
         {
             using var doc = await Get($"shows/{id}?embed[]=cast&embed[]=episodes", token);
             var result = Parse(doc.RootElement); result.CachedUtc = DateTime.UtcNow;
+            result.Backdrop = await BackgroundImage(id, token);
             try { Directory.CreateDirectory(cacheFolder); await File.WriteAllTextAsync(path, JsonSerializer.Serialize(result), token); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             return result;
         }
         catch (HttpRequestException) when (cached != null) { return cached; }
         catch (OperationCanceledException) when (cached != null && !token.IsCancellationRequested) { return cached; }
+    }
+    // The show's main "background" image if it has one, else its largest; nothing (not an error) if the call fails.
+    private async Task<string> BackgroundImage(int id, CancellationToken token)
+    {
+        try
+        {
+            using var doc = await Get($"shows/{id}/images", token);
+            var backgrounds = doc.RootElement.EnumerateArray().Where(i => Text(i, "type") == "background").ToList();
+            var pick = backgrounds.FirstOrDefault(i => i.TryGetProperty("main", out var main) && main.ValueKind == JsonValueKind.True);
+            if (pick.ValueKind != JsonValueKind.Object) pick = backgrounds.FirstOrDefault();
+            if (pick.ValueKind != JsonValueKind.Object || !pick.TryGetProperty("resolutions", out var sizes)) return "";
+            // Full resolution for the banner; "medium" only if that is all there is.
+            foreach (string size in new[] { "original", "medium" })
+                if (sizes.TryGetProperty(size, out var s) && Text(s, "url") is { Length: > 0 } url) return url;
+            return "";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException || (ex is OperationCanceledException && !token.IsCancellationRequested)) { return ""; }
     }
     private async Task<JsonDocument> Get(string path, CancellationToken token)
     {

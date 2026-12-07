@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using LibVLCSharp.Shared;
 using LibVLCSharp.WinForms;
 
@@ -15,6 +15,21 @@ public sealed class MainForm : Form
     private readonly BufferedPanel library = new() { Dock = DockStyle.Fill, Padding = new Padding(20) };
     private readonly BufferedPanel playback = new() { Dock = DockStyle.Fill, Padding = new Padding(24), Visible = false };
     private readonly MovieBrowser movieBrowser = new();
+    // An actor's roles, opened from a cast card; titles in the playlist open their own page. Pages opened from one
+    // another stack up so Back returns along the same path.
+    private readonly PersonBrowser personBrowser = new();
+    // Live TV language filter: languages come from the iptv-org database (see LanguageDirectory).
+    private const string AllLanguages = "All languages", UnknownLanguage = "Unknown language";
+    private readonly CategoryPicker languages = new() { Width = 200, AccessibleName = "Filter by language", Visible = false };
+    private readonly LanguageDirectory languageDirectory = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "languages"));
+    private LanguageIndex? languageIndex;
+    private bool languageFilterShown;
+    // Wide banner images for movie (and some series) pages, with the user's optional free TMDb key.
+    private readonly TmdbImages bannerImages = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "metadata"), () => MetadataApiKeyStore.Read("TMDb"));
+    private readonly PeopleDirectory people = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "metadata"));
+    private readonly Stack<DetailsPage> detailsHistory = new();
+    private DetailsPage? currentDetails;
+    private sealed record DetailsPage(Control View, ChannelItem? Card, CastMember? Person);
     private readonly SeriesBrowser seriesBrowser = new();
     private readonly BufferedPanel libraryHeader = new() { Dock = DockStyle.Top, Height = 100 };
     private readonly ChannelGrid grid = new() { Dock = DockStyle.Fill };
@@ -39,7 +54,7 @@ public sealed class MainForm : Form
     private AppSettings settings = new();
     private readonly WatchHistory watchHistory = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "watch-history.json"));
     private readonly SeriesMetadataClient metadataClient = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "metadata"));
-    private readonly OmdbMetadataClient omdbClient = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "metadata"), MetadataApiKeyStore.Read);
+    private readonly OmdbMetadataClient omdbClient = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "metadata"), () => MetadataApiKeyStore.Read());
     // Radio: popular stations load on first visit; typing searches the whole directory; favorites persist locally.
     // Live TV > News: a folder tile opening free live news channels (featured first, then worldwide by country).
     private readonly NewsDirectory news = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "news"));
@@ -148,7 +163,7 @@ public sealed class MainForm : Form
         layoutScaled = true; UpdateShelfHeader(); ApplyResponsiveLayout();
         Core.Initialize(); vlc = new LibVLC(); player = new MediaPlayer(vlc); video.MediaPlayer = player;
         metadataClient.UseOmdb(omdbClient);
-        seriesBrowser.Configure(metadataClient, watchHistory); movieBrowser.Configure(omdbClient, watchHistory, metadataClient);
+        seriesBrowser.Configure(metadataClient, watchHistory, bannerImages); movieBrowser.Configure(omdbClient, watchHistory, metadataClient, bannerImages);
         // Window placement is applied after DPI scaling (done above) so saved pixel bounds are not rescaled.
         Load += (_, _) => RestoreWindowPlacement();
         FormClosing += (_, _) => { CaptureProgress(); SaveWindowPlacement(); SaveSettings(); };
@@ -166,8 +181,14 @@ public sealed class MainForm : Form
         debounce.Tick += (_, _) => { debounce.Stop(); ApplyFilters(); if (view == "Radio") SearchRadio(); };
         search.TextChanged += (_, _) => { debounce.Stop(); debounce.Start(); };
         categories.SelectionChanged += ApplyFilters;
-        seriesBrowser.BackRequested += CloseDetailsViews;
-        movieBrowser.BackRequested += CloseDetailsViews; movieBrowser.PlayRequested += Play; movieBrowser.FavoriteRequested += ToggleFavorite;
+        languages.SelectionChanged += () => { settings.LiveLanguage = languages.SelectedCategory == AllLanguages ? "" : languages.SelectedCategory; SaveSettings(); ApplyFilters(); };
+        _ = LoadLanguages();
+        seriesBrowser.BackRequested += DetailsBack; personBrowser.BackRequested += DetailsBack;
+        movieBrowser.PersonRequested += person => OpenDetails(new DetailsPage(personBrowser, null, person));
+        seriesBrowser.PersonRequested += person => OpenDetails(new DetailsPage(personBrowser, null, person));
+        personBrowser.OpenRequested += card => OpenDetails(new DetailsPage(card.Kind == "Movies" ? movieBrowser : seriesBrowser, card, null), reload: true);
+        personBrowser.Configure(people, FindInLibrary);
+        movieBrowser.BackRequested += DetailsBack; movieBrowser.PlayRequested += Play; movieBrowser.FavoriteRequested += ToggleFavorite;
         movieBrowser.ResumeRequested += StartPlayback;
         seriesBrowser.PlayRequested += Play;
         seriesBrowser.ResumeRequested += StartPlayback; seriesBrowser.FavoriteRequested += ToggleFavorite;
@@ -235,7 +256,8 @@ public sealed class MainForm : Form
         sidebar.Resize += (_, _) => hint.Visible = sidebar.Width > S(100) && sidebar.ClientSize.Height >= S(124 + NavNames.Length*54 + 110);
         search.Dock = DockStyle.Fill; searchBox.Controls.Add(search);
         libraryHeader.Controls.Add(heading); libraryHeader.Controls.Add(searchBox);
-        libraryHeader.Controls.Add(categories);
+        libraryHeader.Controls.Add(categories); libraryHeader.Controls.Add(languages);
+        languages.SetChoices(Array.Empty<string>(), AllLanguages);
         int shelfX = 12;
         foreach (var (name, width) in new[] { (ShelfAll, 90), (ShelfRecent, 190), (ShelfFavorites, 140) })
         {
@@ -272,7 +294,7 @@ public sealed class MainForm : Form
         gamesMenu.GameChosen += LaunchGame;
         gamesPanel.Controls.Add(gamesMenu); gamesPanel.Controls.Add(gamesHeader); gamesPanel.Controls.Add(gameView);
         library.Controls.Add(gamesPanel);
-        library.Controls.Add(grid); library.Controls.Add(libraryHeader); library.Controls.Add(seriesBrowser); library.Controls.Add(movieBrowser);
+        library.Controls.Add(grid); library.Controls.Add(libraryHeader); library.Controls.Add(seriesBrowser); library.Controls.Add(movieBrowser); library.Controls.Add(personBrowser);
         playerHeader.Controls.Add(Button("‹  Library", 110, () => { if (fullscreen) SetFullscreen(); ShowLibrary(); }));
         now.SetBounds(130, 0, 600, 48); now.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right; playerHeader.Controls.Add(now);
         var controls = playerControls;
@@ -308,7 +330,7 @@ public sealed class MainForm : Form
         foreach (var pair in nav) { pair.Value.Active = pair.Key == name; pair.Value.Invalidate(); }
         if (name == "Radio") { radioCountryDefault = true; LoadRadio(); }
         UpdateShelfHeader();
-        ShowLibrary(); ApplyFilters();
+        ShowLibrary(); // filters the new view; filtering it again here doubled the work on large playlists
         if (youTubeView && !youTube.IsRunning) StartYouTube();
         SyncYouTube();
     }
@@ -322,6 +344,7 @@ public sealed class MainForm : Form
         foreach (var pair in shelfButtons) { pair.Value.Visible = shelves; pair.Value.Active = pair.Key == shelf; }
         foreach (var pair in favoriteKindButtons) { pair.Value.Visible = view == "Favorites"; pair.Value.Active = pair.Key == favoriteKind; }
         if (newsBack != null) newsBack.Visible = view == "Live TV" && inNews;
+        languageFilterShown = view == "Live TV" && !inNews && languageIndex != null; languages.Visible = languageFilterShown;
         LayoutLibraryHeader();
         if (view == "Live TV" && inNews)
         {
@@ -359,7 +382,9 @@ public sealed class MainForm : Form
         int headingW = TextRenderer.MeasureText(heading.Text, heading.Font).Width + S(12);
         heading.Height = S(48); Place(heading, x0, 0, headingW);
         Place(categories, right - categories.Width, 0, categories.Width);
-        free.Add((x0 + headingW + S(8), right - categories.Width - gap));
+        int pickersLeft = right - categories.Width;
+        if (languageFilterShown) { pickersLeft -= gap + languages.Width; Place(languages, pickersLeft, 0, languages.Width); }
+        free.Add((x0 + headingW + S(8), pickersLeft - gap));
 
         var toggles = HeaderToggles.ToList();
         if (toggles.Count > 0)
@@ -389,9 +414,8 @@ public sealed class MainForm : Form
         if (current != null)
         {
             CaptureProgress();
-            player.Stop();
+            StopPlayerInBackground();
             pendingResume = null;
-            player.Media = null;
             current = null;
             now.Text = "Choose something to watch";
             pause.Text = "▶  Play";
@@ -415,6 +439,7 @@ public sealed class MainForm : Form
         var seenUrls = new HashSet<string>(StringComparer.Ordinal);
         var source = view == "Favorites" ? channels.Concat(radioFavorites).Concat(newsChannels).Where(c => seenUrls.Add(c.Url)) : channels.Concat(radioFavorites);
         var viewItems = source.Where(c => LibraryFilter.InView(c, view)).ToList();
+        if (view == "Live TV" && languageIndex != null) viewItems = FilterByLanguage(viewItems);
         if (view == "Favorites" && favoriteKind != FavAll)
             viewItems = viewItems.Where(c => favoriteKind switch { FavMovies => c.Kind == "Movies", FavShows => c.Kind == "Series", _ => c.Kind is "Live TV" or "Radio" }).ToList();
         categories.SetCategories(viewItems.Select(c => c.Group));
@@ -424,8 +449,11 @@ public sealed class MainForm : Form
         var watched = new Dictionary<ChannelItem, DateTime>(ReferenceEqualityComparer.Instance);
         foreach (var card in cards) { var at = AnnotateProgress(card); if (at.HasValue) watched[card] = at.Value; }
         DateTime LastWatched(ChannelItem c) => watched.TryGetValue(c, out var at) ? at : DateTime.MinValue;
+        // Live TV, Movies, Series and Kids list A to Z (with the letter rail beside the scroll bar); Recently watched
+        // stays newest first.
+        bool alphabetical = view is "Live TV" or "Movies" or "Series" or "Kids" && !(ShelvesVisible && shelf == ShelfRecent);
         IEnumerable<ChannelItem> shown = !ShelvesVisible || shelf == ShelfAll
-            ? cards.OrderByDescending(c => c.Episodes.Count > 0 ? LastWatched(c) : DateTime.MinValue)
+            ? alphabetical ? cards : cards.OrderByDescending(c => c.Episodes.Count > 0 ? LastWatched(c) : DateTime.MinValue)
             : shelf == ShelfRecent
                 ? cards.Where(watched.ContainsKey).OrderByDescending(LastWatched)
                 : cards.Where(c => c.Favorite || c.Episodes.Any(e => e.Favorite));
@@ -438,10 +466,49 @@ public sealed class MainForm : Form
                 var playlistUrls = cards.Select(c => c.Url).ToHashSet(StringComparer.Ordinal);
                 shown = shown.Concat(newsChannels.Where(c => !playlistUrls.Contains(c.Url) && c.Name.Contains(text, StringComparison.OrdinalIgnoreCase)));
             }
-            if (category == "All categories" && (text.Length == 0 || "news".Contains(text, StringComparison.OrdinalIgnoreCase)))
+            if (alphabetical) shown = LibrarySort.Order(shown);
+            if (category == "All categories" && languages.SelectedCategory == AllLanguages && (text.Length == 0 || "news".Contains(text, StringComparison.OrdinalIgnoreCase)))
             { newsFolder.Group = $"{newsChannels.Count:N0} free live news channels"; shown = shown.Prepend(newsFolder); }
         }
-        if (refreshInPlace) grid.RefreshItems(shown); else grid.SetItems(shown);
+        else if (alphabetical) shown = LibrarySort.Order(shown);
+        grid.Alphabetical = alphabetical;
+        ShowCards(shown);
+    }
+    private void ShowCards(IEnumerable<ChannelItem> cards) { if (refreshInPlace) grid.RefreshItems(cards); else grid.SetItems(cards); }
+    // Languages for the live channels: the database loads once at start (from a local copy when it is recent); the
+    // playlist's channels are tagged off the UI thread, and Live TV then shows the language picker.
+    private async Task LoadLanguages()
+    {
+        try
+        {
+            var index = await languageDirectory.Load(lifetime.Token);
+            var current = channels;
+            await Task.Run(() => AssignLanguages(current, index), lifetime.Token);
+            if (IsDisposed) return;
+            languageIndex = index;
+            // A playlist that finished loading meanwhile was tagged without the index; tag it now.
+            if (!ReferenceEquals(current, channels)) { var latest = channels; await Task.Run(() => AssignLanguages(latest, index), lifetime.Token); if (IsDisposed) return; }
+            UpdateShelfHeader();
+            if (view == "Live TV") { refreshInPlace = true; try { ApplyFilters(); } finally { refreshInPlace = false; } }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException or IOException) { }
+    }
+    private static void AssignLanguages(IEnumerable<ChannelItem> items, LanguageIndex index)
+    { foreach (var c in items) if (c.Kind == "Live TV") c.Languages = index.For(c); }
+    // Lists the languages present in Live TV (most common first would bury the rest, so A–Z with search), then keeps
+    // the channels in the chosen one. The choice is remembered.
+    private List<ChannelItem> FilterByLanguage(List<ChannelItem> items)
+    {
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase); bool unknown = false;
+        foreach (var c in items) { if (c.Languages.Length == 0) unknown = true; else foreach (var l in c.Languages) present.Add(l); }
+        var list = present.OrderBy(l => l, StringComparer.CurrentCultureIgnoreCase).ToList();
+        if (unknown) list.Add(UnknownLanguage);
+        languages.SetChoices(list, AllLanguages);
+        if (settings.LiveLanguage.Length > 0 && languages.SelectedCategory == AllLanguages) languages.SelectChoice(settings.LiveLanguage);
+        string chosen = languages.SelectedCategory;
+        if (chosen == AllLanguages) return items;
+        if (chosen == UnknownLanguage) return items.Where(c => c.Languages.Length == 0).ToList();
+        return items.Where(c => c.Languages.Contains(chosen, StringComparer.OrdinalIgnoreCase)).ToList();
     }
     // Sets the card's resume label and progress bar; returns when it was last watched (null if never).
     private DateTime? AnnotateProgress(ChannelItem card)
@@ -477,20 +544,64 @@ public sealed class MainForm : Form
             if (target.Item != null) { StartPlayback(target.Item, target.Position); return; }
         }
         if (card.Kind == "Folder") { EnterNews(); return; }
-        if (card.Kind == "Movies") { movieBrowser.ShowMovie(card); ShowDetails(movieBrowser); return; }
-        if (card.Episodes.Count > 0) { seriesBrowser.ShowSeries(card); ShowDetails(seriesBrowser); return; }
+        if (card.Kind == "Movies" || card.Episodes.Count > 0)
+        {
+            detailsHistory.Clear(); currentDetails = null;
+            OpenDetails(new DetailsPage(card.Kind == "Movies" ? movieBrowser : seriesBrowser, card, null), reload: true);
+            return;
+        }
         Play(card);
+    }
+    // Opens a movie, series or person page. Going back (reload false) reuses a page that still shows the same thing.
+    private void OpenDetails(DetailsPage page, bool push = true, bool reload = false)
+    {
+        if (push && currentDetails != null) detailsHistory.Push(currentDetails);
+        currentDetails = page;
+        if (page.View == movieBrowser && page.Card != null && (reload || movieBrowser.Current != page.Card)) movieBrowser.ShowMovie(page.Card);
+        else if (page.View == seriesBrowser && page.Card != null && (reload || seriesBrowser.Current != page.Card)) seriesBrowser.ShowSeries(page.Card);
+        else if (page.View == personBrowser && page.Person != null && (reload || personBrowser.PersonName != page.Person.Name)) personBrowser.ShowPerson(page.Person);
+        bool nested = detailsHistory.Count > 0;
+        movieBrowser.SetBackText(nested ? "‹  Back" : "‹  Library");
+        seriesBrowser.SetBackText(nested ? "‹  Back" : "‹  All series");
+        ShowDetails(page.View);
+    }
+    private void DetailsBack()
+    {
+        if (detailsHistory.Count > 0) OpenDetails(detailsHistory.Pop(), push: false);
+        else CloseDetailsViews();
+    }
+    // Playlist titles matching an actor's role: films by title (and year when both have one), series by show name.
+    private (List<ChannelItem> Source, int Count, Dictionary<string, List<ChannelItem>> Movies, Dictionary<string, ChannelItem> Shows)? libraryIndex;
+    private ChannelItem? FindInLibrary(PersonCredit credit)
+    {
+        static string Title(string name) => PeopleDirectory.Normalize(MovieCatalog.Lookup(name).Title);
+        if (libraryIndex is not { } index || !ReferenceEquals(index.Source, channels) || index.Count != channels.Count)
+        {
+            var movies = channels.Where(c => c.Kind == "Movies").GroupBy(c => Title(c.Name)).ToDictionary(g => g.Key, g => g.ToList());
+            var shows = new Dictionary<string, ChannelItem>();
+            foreach (var card in SeriesCatalog.Cards(channels.Where(c => c.Kind == "Series"), "")) shows.TryAdd(Title(card.Name), card);
+            libraryIndex = index = (channels, channels.Count, movies, shows);
+        }
+        string key = PeopleDirectory.Normalize(credit.Title);
+        if (key.Length == 0) return null;
+        if (credit.IsTelevision) return index.Shows.GetValueOrDefault(key);
+        if (!index.Movies.TryGetValue(key, out var found)) return null;
+        int? Year(ChannelItem movie) => int.TryParse(MovieCatalog.Lookup(movie.Name).Year, out int y) ? y : null;
+        // A remake shares the title: when both years are known they must agree.
+        return found.FirstOrDefault(m => credit.Year is int y && Year(m) is int my && Math.Abs(my - y) <= 1)
+            ?? found.FirstOrDefault(m => credit.Year == null || Year(m) == null);
     }
     private void ShowDetails(Control details)
     {
         library.SuspendLayout(); grid.Visible = libraryHeader.Visible = false;
-        seriesBrowser.Visible = movieBrowser.Visible = false;
+        seriesBrowser.Visible = movieBrowser.Visible = personBrowser.Visible = false;
         details.Visible = true; details.BringToFront(); library.ResumeLayout(true);
     }
     private void CloseDetailsViews()
     {
-        library.SuspendLayout(); movieBrowser.CancelLoading();
-        seriesBrowser.Visible = movieBrowser.Visible = false;
+        library.SuspendLayout(); movieBrowser.CancelLoading(); personBrowser.CancelLoading();
+        detailsHistory.Clear(); currentDetails = null;
+        seriesBrowser.Visible = movieBrowser.Visible = personBrowser.Visible = false;
         grid.Visible = libraryHeader.Visible = view is not ("YouTube" or "Games"); library.ResumeLayout(true);
     }
     private void EnterNews()
@@ -529,7 +640,7 @@ public sealed class MainForm : Form
             .OrderBy(g => g == NewsDirectory.Featured ? 0 : 1).ThenBy(g => g, StringComparer.OrdinalIgnoreCase), "All categories");
         if (newsDefault) { categories.SelectChoice(NewsDirectory.Featured); newsDefault = false; }
         string country = categories.SelectedCategory;
-        grid.SetItems(pool.Where(c => country == "All categories" || c.Group.Equals(country, StringComparison.OrdinalIgnoreCase)));
+        ShowCards(pool.Where(c => country == "All categories" || c.Group.Equals(country, StringComparison.OrdinalIgnoreCase)));
     }
     private async void LoadRadio()
     {
@@ -587,7 +698,7 @@ public sealed class MainForm : Form
             radioCountryDefault = false;
         }
         string country = categories.SelectedCategory;
-        grid.SetItems(stations.Where(s => country == "All categories" || s.Group.Equals(country, StringComparison.OrdinalIgnoreCase)));
+        ShowCards(stations.Where(s => country == "All categories" || s.Group.Equals(country, StringComparison.OrdinalIgnoreCase)));
     }
     private void Play(ChannelItem channel) => StartPlayback(channel, 0);
     // Station card or music visuals for radio, and the Visuals button only while radio plays.
@@ -600,9 +711,20 @@ public sealed class MainForm : Form
         radioVisuals.SetStyle(on ? settings.RadioVisuals : "off");
         radioArt.Visible = isRadio && !on; radioVisuals.Visible = on;
     }
+    // Stopping a network stream (radio especially) can block for a second while VLC closes the connection, which
+    // made switching from a playing station to another view feel stuck. The library shows at once and VLC
+    // finishes stopping on a worker thread; playback that starts meanwhile waits for it first.
+    private Task stopping = Task.CompletedTask;
+    private void StopPlayerInBackground()
+    {
+        var target = player;
+        stopping = stopping.ContinueWith(_ => { target.Stop(); target.Media = null; }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+    private void WaitForStop() { try { stopping.Wait(TimeSpan.FromSeconds(5)); } catch (AggregateException) { } }
     private void StartPlayback(ChannelItem channel, long resumePosition)
     {
         CaptureProgress();
+        WaitForStop();
         player.Stop();
         endedRecorded = false;
         pendingResume = resumePosition > 0 ? resumePosition : null;
@@ -678,8 +800,15 @@ public sealed class MainForm : Form
                 var parsed = await Task.Run(() => ParsePlaylist(data), lifetime.Token);
                 if (version != loadVersion || IsDisposed) return;
                 foreach (var c in parsed) if (seen.Add(c.Url)) { c.Favorite = IsFavorite(c); merged.Add(c); }
+                // Sorted A–Z once, off the UI thread, so the alphabetical views don't have to sort on every switch.
+                var snapshot = merged.ToList();
+                var index = languageIndex;
+                var sorted = await Task.Run(() => { if (index != null) AssignLanguages(snapshot, index); return LibrarySort.Order(snapshot); }, lifetime.Token);
+                if (version != loadVersion || IsDisposed) return;
+                if (index == null && languageIndex is { } arrived) await Task.Run(() => AssignLanguages(sorted, arrived), lifetime.Token); // the languages loaded meanwhile
+                if (version != loadVersion || IsDisposed) return;
                 if (loaded++ == 0) CloseDetailsViews();
-                channels = new List<ChannelItem>(merged);
+                channels = sorted;
                 // Later playlists refresh the cards without jumping back to the top.
                 refreshInPlace = n > 0; try { ApplyFilters(); } finally { refreshInPlace = false; }
             }
@@ -728,7 +857,9 @@ public sealed class MainForm : Form
         }
         c.Favorite = favoriteState;
         if (current != null && urls.Contains(current.Url)) { current.Favorite = favoriteState; favorite.Text = favoriteState ? "★ Favorited" : "☆ Favorite"; }
-        SaveSettings(); movieBrowser.RefreshFavorite(); seriesBrowser.RefreshFavorite(); ApplyFilters();
+        // Refreshed in place, so starring a card doesn't jump the grid back to the top.
+        SaveSettings(); movieBrowser.RefreshFavorite(); seriesBrowser.RefreshFavorite();
+        refreshInPlace = true; try { ApplyFilters(); } finally { refreshInPlace = false; }
     }
     // Keyboard: Left from the grid's first column, or from the start of the search box, enters the menu;
     // Up/Down move through it, Right returns to the content, Enter/Space opens a section.
@@ -740,7 +871,7 @@ public sealed class MainForm : Form
     private void FocusContent()
     {
         if (gamesPanel.Visible) { if (activeGame != null && gameView.Visible) activeGame.Focus(); else gamesMenu.Focus(); }
-        else if (seriesBrowser.Visible || movieBrowser.Visible) SelectNextControl(seriesBrowser.Visible ? seriesBrowser : movieBrowser, true, true, true, true);
+        else if (seriesBrowser.Visible || movieBrowser.Visible || personBrowser.Visible) SelectNextControl(seriesBrowser.Visible ? seriesBrowser : movieBrowser.Visible ? movieBrowser : personBrowser, true, true, true, true);
         else if (grid.Visible) grid.Focus();
     }
     private void UpdateCursor()
@@ -935,7 +1066,7 @@ public sealed class MainForm : Form
             if (inNews && library.Visible && grid.Visible && !playback.Visible) { ExitNews(); return true; }
             if (immersive) { ToggleImmersive(); return true; }
             if (fullscreen) { SetFullscreen(); return true; }
-            if (library.Visible && (seriesBrowser.Visible || movieBrowser.Visible)) { CloseDetailsViews(); return true; }
+            if (library.Visible && (seriesBrowser.Visible || movieBrowser.Visible || personBrowser.Visible)) { DetailsBack(); return true; }
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }
@@ -1044,7 +1175,7 @@ public sealed class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !resourcesDisposed) { resourcesDisposed = true; lifetime.Cancel(); metadataClient.Dispose(); omdbClient.Dispose(); radioRequest?.Cancel(); radioRequest?.Dispose(); radio.Dispose(); news.Dispose(); youTube.Dispose(); activeGame?.Dispose(); cursorTimer.Dispose(); if (cursorHidden) Cursor.Show(); windowTips.Dispose(); ticker.Dispose(); debounce.Dispose(); video.MediaPlayer = null; player.Dispose(); vlc.Dispose(); http.Dispose(); lifetime.Dispose(); }
+        if (disposing && !resourcesDisposed) { resourcesDisposed = true; lifetime.Cancel(); metadataClient.Dispose(); omdbClient.Dispose(); people.Dispose(); languageDirectory.Dispose(); bannerImages.Dispose(); radioRequest?.Cancel(); radioRequest?.Dispose(); radio.Dispose(); news.Dispose(); youTube.Dispose(); activeGame?.Dispose(); cursorTimer.Dispose(); if (cursorHidden) Cursor.Show(); windowTips.Dispose(); ticker.Dispose(); debounce.Dispose(); video.MediaPlayer = null; WaitForStop(); player.Dispose(); vlc.Dispose(); http.Dispose(); lifetime.Dispose(); }
         base.Dispose(disposing);
     }
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();

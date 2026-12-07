@@ -175,20 +175,21 @@ internal static class Program
             settings.TopLevel = false; settings.FormBorderStyle = FormBorderStyle.None;
             settingsHost.Controls.Add(settings); settings.Visible = true;
             settingsHost.CreateControl(); settings.CreateControl(); settingsHost.PerformLayout();
-            Descendants(settings).OfType<TextBox>().Single(t => t.UseSystemPasswordChar).Text = "fixture-key-masked";
+            var keyBoxes = Descendants(settings).OfType<TextBox>().Where(t => t.UseSystemPasswordChar).ToList();
+            if (keyBoxes.Count != 2) throw new Exception($"Settings: expected masked OMDb and TMDb key boxes, found {keyBoxes.Count}");
+            foreach (var box in keyBoxes) box.Text = "fixture-key-masked";
             settingsHost.DrawToBitmap(settingsBitmap,settingsHost.ClientRectangle);
             settingsBitmap.Save(Path.Combine(AppContext.BaseDirectory,"metadata-settings.png"));
             var sourcePicker = (CategoryPicker)settings.GetType().GetField("metadataSource",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(settings)!;
             Check(sourcePicker.SelectedCategory.StartsWith("TVmaze"),"Settings defaults to free no-key source");
             Check(new AppSettings().MetadataSource == "TVmaze","Default source persists in settings model");
-            var field = Descendants(settings).OfType<TextBox>().Single(t => t.UseSystemPasswordChar);
-            Check(field.Bounds.Height>0 && field.Visible,"Masked metadata key input is present");
+            foreach (var field in keyBoxes) Check(field.Bounds.Height>0 && field.Visible,"Masked metadata key inputs (OMDb, TMDb) are present");
         }
         using (var omdb = new OmdbMetadataClient(Path.Combine(AppContext.BaseDirectory,"ui-omdb-"+Guid.NewGuid()),()=>"fixture-key",new UiOmdbHandler()))
         using (var metadataService = new SeriesMetadataClient(Path.Combine(AppContext.BaseDirectory,"ui-tvmaze-"+Guid.NewGuid())))
         {
             metadataService.UseOmdb(omdb); metadataService.PreferOmdb = true;
-            Call(browser,"Configure",metadataService,savedHistory);
+            Call(browser,"Configure",metadataService,savedHistory,null!);
             Call(browser,"ShowSeries",show);
             void PumpUntil(Func<bool> ready)
             {
@@ -242,7 +243,20 @@ internal static class Program
             { var color=plain.GetPixel(px,py); if(color.A==255 && (Math.Abs(color.R-29)>2 || Math.Abs(color.G-34)>2 || Math.Abs(color.B-49)>2)) unwantedStroke=true; }
             Check(!unwantedStroke,"Rounded surface contains no outline or accent-stripe colors");
         }
-        Console.WriteLine($"Passed {checks} control checks. Previews: {preview}; {seriesPreview}");
+                // Category drop-down search: the first choice stays; the rest are filtered as you type.
+        using (var searchPicker = new CategoryPicker())
+        {
+            searchPicker.SetChoices(new[] { "English", "Spanish", "French", "German", "Japanese", "Danish", "Polish", "Hindi", "Arabic", "Swahili" }, "All languages");
+            var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var filterBox = (TextBox)typeof(CategoryPicker).GetField("filter", flags)!.GetValue(searchPicker)!;
+            var list = (ListBox)typeof(CategoryPicker).GetField("options", flags)!.GetValue(searchPicker)!;
+            filterBox.Text = "sh";
+            Check(string.Join(",", list.Items.Cast<string>()) == "All languages,English,Spanish,Danish,Polish", "Search keeps the first choice and filters the rest: " + string.Join(",", list.Items.Cast<string>()));
+            Check(list.SelectedIndex == 1, "First match is selected for Enter");
+            filterBox.Text = "";
+            Check(list.Items.Count == 11, "Clearing the search shows every choice");
+            searchPicker.SelectChoice("Hindi"); Check(searchPicker.SelectedCategory == "Hindi", "Choice selectable by name");
+        }        Console.WriteLine($"Passed {checks} control checks. Previews: {preview}; {seriesPreview}");
     }
 }
 

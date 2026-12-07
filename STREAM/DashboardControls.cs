@@ -64,10 +64,12 @@ internal sealed class CastStrip : Control
     private readonly Font nameFont = new("Segoe UI", 9, FontStyle.Bold), roleFont = new("Segoe UI", 8.5f), headerFont = new("Segoe UI", 9, FontStyle.Bold);
     public CastStrip()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Theme.Background; ForeColor = Theme.Text; Visible = false; AccessibleName = "Cast";
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent; ForeColor = Theme.Text; Visible = false; AccessibleName = "Cast";
         photos.Changed += () => { if (!IsDisposed) Invalidate(); };
     }
+    /// <summary>A cast card was clicked: show that person's other roles.</summary>
+    public event Action<CastMember>? PersonClicked;
     public bool HasCast => members.Count > 0;
     public void SetPhotoLookup(Func<string, CancellationToken, Task<string>>? lookup) => photoLookup = lookup;
     public void ShowCast(IEnumerable<CastMember> cast)
@@ -150,8 +152,15 @@ internal sealed class CastStrip : Control
         base.OnMouseMove(e);
         int index = Enumerable.Range(0, members.Count).FirstOrDefault(i => CardBounds(i).Contains(e.Location), -1);
         if (index == hovered) return;
-        hovered = index; Invalidate();
-        tip.SetToolTip(this, index < 0 ? null : members[index].Character.Length > 0 ? $"{members[index].Name} as {members[index].Character}" : members[index].Name);
+        hovered = index; Invalidate(); Cursor = index >= 0 ? Cursors.Hand : Cursors.Default;
+        tip.SetToolTip(this, index < 0 ? null : (members[index].Character.Length > 0 ? $"{members[index].Name} as {members[index].Character}" : members[index].Name) + "\nClick to see all their roles");
+    }
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if (e.Button != MouseButtons.Left) return;
+        int index = Enumerable.Range(0, members.Count).FirstOrDefault(i => CardBounds(i).Contains(e.Location), -1);
+        if (index >= 0) PersonClicked?.Invoke(members[index]);
     }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hovered >= 0) { hovered = -1; Invalidate(); } }
     protected override void OnResize(EventArgs e) { base.OnResize(e); scroll = Math.Clamp(scroll, 0, Math.Max(0, ContentHeight - ClientSize.Height)); }
@@ -208,7 +217,19 @@ internal class ModernButton : Control, IButtonControl
         MouseLeave += (_, _) => { hover = false; Invalidate(); };
     }
     // Keep the HWND rectangular: a Region would clip away partially transparent edge pixels.
-    protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(Parent?.BackColor ?? Theme.Background);
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // On a see-through parent (a details page over its backdrop), show what is behind the corners.
+        if (Parent is { BackColor.A: < 255 } parent)
+        {
+            var state = e.Graphics.Save();
+            e.Graphics.TranslateTransform(-Left, -Top);
+            using (var behind = new PaintEventArgs(e.Graphics, Bounds)) InvokePaintBackground(parent, behind);
+            e.Graphics.Restore(state);
+            return;
+        }
+        e.Graphics.Clear(Parent?.BackColor ?? Theme.Background);
+    }
     /// <summary>Set when focus arrives by arrow keys, so the focus outline shows even if Windows hides keyboard cues; a click clears it.</summary>
     [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool KeyboardFocus { get; set; }
@@ -325,9 +346,13 @@ internal sealed class ChannelGrid : Control
     // Large enough for sharp portrait posters; capacity keeps memory bounded (~100 MB worst case).
     private readonly ArtworkCache artwork = new(320, 480, 160);
     private readonly RoundedScrollBar scroll = new() { Dock = DockStyle.Right };
+    private readonly AlphabetRail rail = new() { Dock = DockStyle.Right, Visible = false };
+    private bool alphabetical;
     private bool posterMode;
     private int wheelDelta;
     private int hover = -1;
+    private bool hoverStar; // the pointer is on the hovered card's star
+    private readonly ToolTip starTip = new();
     private int selected = -1;
     private float hoverExpansion;
     private readonly System.Windows.Forms.Timer animation = new() { Interval = 16 };
@@ -339,9 +364,11 @@ internal sealed class ChannelGrid : Control
     {
         DoubleBuffered = true; BackColor = Theme.Background; TabStop = true;
         SetStyle(ControlStyles.ResizeRedraw, true);
-        Controls.Add(scroll);
-        scroll.ValueChanged += () => { hover = -1; Invalidate(); };
+        Controls.Add(scroll); Controls.Add(rail); rail.BringToFront(); // the rail docks inside the scroll bar
+        scroll.ValueChanged += () => { hover = -1; UpdateCurrentLetter(); Invalidate(); };
         scroll.WheelMoved += ScrollWheel;
+        rail.WheelMoved += ScrollWheel;
+        rail.LetterChosen += JumpToLetter;
         Resize += (_, _) => UpdateExtent();
         artwork.Changed += () => { if (!IsDisposed) Invalidate(); };
         animation.Tick += (_, _) => { hoverExpansion = Math.Min(2, hoverExpansion + 0.25f); Invalidate(); if (hoverExpansion >= 2) animation.Stop(); };
@@ -359,18 +386,59 @@ internal sealed class ChannelGrid : Control
     private int S(int value) => (int)Math.Round(value * DeviceDpi / 96f);
     private int TextBlock => S(86); // title + subtitle area below the artwork
     private int MinCardWidth => S(posterMode ? 190 : 250);
-    private int Columns => Math.Max(1, (ClientSize.Width-S(44)) / MinCardWidth);
-    private int CardWidth => Math.Max(1, (ClientSize.Width-S(44)) / Columns);
+    // Tracked here: a child's Visible reads false whenever the grid itself is hidden.
+    private bool railShown;
+    private int RailWidth => railShown ? rail.Width : 0;
+    private int ContentWidth => ClientSize.Width-S(44)-RailWidth;
+    private int Columns => Math.Max(1, ContentWidth / MinCardWidth);
+    private int CardWidth => Math.Max(1, ContentWidth / Columns);
     private int ArtHeight => Math.Max(S(60), posterMode ? (int)((CardWidth-S(28))*1.5) : (int)((CardWidth-S(28))*9/16.0));
     private int CardHeight => ArtHeight + TextBlock;
     private int RowHeight => CardHeight + S(16);
+    /// <summary>The items are in A–Z order: show the letter rail beside the scroll bar for jumping to a letter.</summary>
+    [System.ComponentModel.Browsable(false)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool Alphabetical { get => alphabetical; set => alphabetical = value; }
     public void SetItems(IEnumerable<ChannelItem> source)
-    { items = source.ToList(); selected = -1; hover = -1; scroll.SetValue(0); UpdateExtent(); }
+    { items = source.ToList(); selected = -1; hover = -1; scroll.SetValue(0); UpdateExtent(); UpdateCurrentLetter(); }
     /// <summary>Replaces the cards but keeps the scroll position (used when more channels arrive in the background).</summary>
     public void RefreshItems(IEnumerable<ChannelItem> source)
-    { int at = scroll.Value; items = source.ToList(); selected = Math.Min(selected, items.Count-1); hover = -1; UpdateExtent(); scroll.SetValue(at); Invalidate(); }
-    private void UpdateExtent() { scroll.Configure(((items.Count+Columns-1)/Columns)*RowHeight+S(12), ClientSize.Height); Invalidate(); }
-    protected override void Dispose(bool disposing) { if (disposing) { animation.Dispose(); artwork.Dispose(); } base.Dispose(disposing); }
+    { int at = scroll.Value; items = source.ToList(); selected = Math.Min(selected, items.Count-1); hover = -1; UpdateExtent(); scroll.SetValue(at); UpdateCurrentLetter(); Invalidate(); }
+    private void UpdateExtent()
+    {
+        // The rail needs room for its 27 letters and only helps when the list scrolls.
+        rail.Width = S(24);
+        bool showRail = alphabetical && ClientSize.Height >= S(27*12) && ContentHeight(withRail: true) > ClientSize.Height;
+        if (railShown != showRail) { railShown = showRail; rail.Visible = showRail; } // the column count depends on the rail
+        ConfigureScroll();
+        if (showRail) rail.SetLetters(items.Where(c => c.Kind != "Folder").Select(LibrarySort.Letter));
+        Invalidate();
+    }
+    private int ContentHeight(bool withRail)
+    {
+        int columns = Math.Max(1, (ClientSize.Width-S(44)-(withRail ? rail.Width : 0)) / MinCardWidth);
+        return (items.Count+columns-1)/columns*RowHeight+S(12);
+    }
+    private void ConfigureScroll() => scroll.Configure(((items.Count+Columns-1)/Columns)*RowHeight+S(12), ClientSize.Height);
+    private void UpdateCurrentLetter()
+    {
+        if (!railShown) return;
+        int first = Math.Min(items.Count, scroll.Value/Math.Max(1, RowHeight)*Columns);
+        var item = items.Skip(first).FirstOrDefault(c => c.Kind != "Folder");
+        rail.SetCurrent(item == null ? '\0' : LibrarySort.Letter(item));
+    }
+    // Scrolls to the first card under the letter (or the next letter that has any) and selects it for the arrow keys.
+    private void JumpToLetter(char letter)
+    {
+        int rank = LibrarySort.Rank(letter);
+        int index = items.FindIndex(c => c.Kind != "Folder" && LibrarySort.Rank(LibrarySort.Letter(c)) >= rank);
+        if (index < 0) index = items.Count-1;
+        if (index < 0) return;
+        selected = index;
+        scroll.SetValue(index/Columns*RowHeight);
+        UpdateCurrentLetter(); Invalidate();
+    }
+    protected override void Dispose(bool disposing) { if (disposing) { animation.Dispose(); artwork.Dispose(); starTip.Dispose(); } base.Dispose(disposing); }
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
@@ -385,18 +453,39 @@ internal sealed class ChannelGrid : Control
         int distance = SystemInformation.MouseWheelScrollLines < 0 ? ClientSize.Height : SystemInformation.MouseWheelScrollLines * 40;
         scroll.SetValue(scroll.Value - steps * distance);
     }
+    // Live channels (and radio stations) have a star in the artwork's top-right corner: click it to add or remove the
+    // favorite without opening the channel.
+    private static bool HasStar(ChannelItem c) => c.Kind is "Live TV" or "Radio";
+    private Rectangle ArtBounds(int i)
+    {
+        var r = new Rectangle(S(12)+i%Columns*CardWidth, S(6)+i/Columns*RowHeight-scroll.Value, CardWidth-S(12), CardHeight);
+        return new Rectangle(r.X+S(8), r.Y+S(8), r.Width-S(16), ArtHeight);
+    }
+    private Rectangle StarBounds(Rectangle art) => new(art.Right-S(38), art.Y+S(6), S(32), S(32));
+    private bool OnStar(int i, Point p) => i >= 0 && HasStar(items[i]) && Rectangle.Inflate(StarBounds(ArtBounds(i)), S(3), S(3)).Contains(p);
     private int Hit(Point p)
     {
         int x = p.X-S(12); int y = p.Y+scroll.Value-S(6);
-        if (p.X >= ClientSize.Width-scroll.Width || x < 0 || y < 0 || x / CardWidth >= Columns) return -1;
+        if (p.X >= ClientSize.Width-scroll.Width-RailWidth || x < 0 || y < 0 || x / CardWidth >= Columns) return -1;
         int i = y/RowHeight*Columns+x/CardWidth; return i < items.Count ? i : -1;
     }
-    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); int i = Hit(e.Location); if (hover != i) { hover = i; hoverExpansion = 0; if (i >= 0) animation.Start(); else animation.Stop(); Cursor = i >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); } }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = -1; Invalidate(); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e); int i = Hit(e.Location);
+        if (hover != i) { hover = i; hoverExpansion = 0; if (i >= 0) animation.Start(); else animation.Stop(); Cursor = i >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+        bool star = OnStar(i, e.Location);
+        if (star != hoverStar)
+        {
+            hoverStar = star; Invalidate();
+            starTip.SetToolTip(this, star ? (items[i].Favorite ? "Remove from Favorites" : "Add to Favorites") : null);
+        }
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = -1; hoverStar = false; starTip.SetToolTip(this, null); Invalidate(); }
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e); Focus(); selected = Hit(e.Location); Invalidate();
         if (selected < 0) return;
+        if (e.Button == MouseButtons.Left && OnStar(selected, e.Location)) { hoverStar = false; starTip.SetToolTip(this, null); FavoriteRequested?.Invoke(items[selected]); return; }
         if (e.Button == MouseButtons.Right) FavoriteRequested?.Invoke(items[selected]);
         else if (e.Button == MouseButtons.Left) PlayRequested?.Invoke(items[selected]);
     }
@@ -417,6 +506,21 @@ internal sealed class ChannelGrid : Control
         }
         if (selected >= 0 && e.KeyCode == Keys.Enter) PlayRequested?.Invoke(items[selected]);
         if (selected >= 0 && e.KeyCode == Keys.F) FavoriteRequested?.Invoke(items[selected]);
+    }
+    // A round button with a five-point star: outlined when not a favorite, filled with the accent when it is.
+    private void PaintStar(Graphics g, Rectangle box, bool on, bool hot)
+    {
+        using (var fill = new SolidBrush(hot ? Color.FromArgb(220, 30, 33, 46) : Color.FromArgb(170, 15, 17, 26))) g.FillEllipse(fill, box);
+        if (hot) { using var ring = new Pen(Theme.Accent, Math.Max(1f, S(1))); g.DrawEllipse(ring, box); }
+        var points = new PointF[10];
+        float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f + S(1), outer = box.Width * 0.32f, inner = outer * 0.45f;
+        for (int p = 0; p < 10; p++)
+        {
+            double angle = -Math.PI / 2 + p * Math.PI / 5; float radius = p % 2 == 0 ? outer : inner;
+            points[p] = new PointF(cx + (float)Math.Cos(angle) * radius, cy + (float)Math.Sin(angle) * radius);
+        }
+        if (on) { using var gold = new SolidBrush(Theme.Accent); g.FillPolygon(gold, points); }
+        else { using var outline = new Pen(hot ? Theme.Accent : Color.FromArgb(230, 235, 238, 245), Math.Max(1.4f, S(2) * 0.75f)) { LineJoin = LineJoin.Round }; g.DrawPolygon(outline, points); }
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -450,10 +554,14 @@ internal sealed class ChannelGrid : Control
                 g.DrawImage(image, new Rectangle(art.X+(art.Width-width)/2, art.Y+(art.Height-height)/2, width, height));
                 g.Restore(state);
             }
-            string badge = c.Kind == "Folder" ? "OPEN  ›" : c.Favorite ? "★" : c.Episodes.Count > 0 ? "SERIES" : c.Kind == "Live TV" ? "LIVE" : c.Kind == "Radio" ? "RADIO" : "VOD";
-            var badgeBox = new Rectangle(art.Right-S(70), art.Y+S(6), S(64), S(24));
+            bool star = HasStar(c);
+            // With a star in the corner, the kind badge sits to its left and always names the kind.
+            string badge = c.Kind == "Folder" ? "OPEN  ›" : c.Favorite && !star ? "★" : c.Episodes.Count > 0 ? "SERIES" : c.Kind == "Live TV" ? "LIVE" : c.Kind == "Radio" ? "RADIO" : "VOD";
+            var starBox = StarBounds(art);
+            var badgeBox = star ? new Rectangle(starBox.X-S(70), art.Y+S(10), S(64), S(24)) : new Rectangle(art.Right-S(70), art.Y+S(6), S(64), S(24));
             using (var badgePath = Theme.Round(badgeBox, 7)) using (var badgeFill = new SolidBrush(Color.FromArgb(170, 15, 17, 26))) g.FillPath(badgeFill, badgePath);
-            TextRenderer.DrawText(g, badge, c.Favorite ? titleFont : badgeFont, badgeBox, Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g, badge, c.Favorite && !star ? titleFont : badgeFont, badgeBox, Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            if (star) PaintStar(g, starBox, c.Favorite, i == hover && hoverStar);
             if (c.Progress > 0)
             {
                 var track = new Rectangle(art.X+S(8), art.Bottom-S(12), art.Width-S(16), S(5));
@@ -469,8 +577,11 @@ internal sealed class ChannelGrid : Control
 }
 
 
+// A rounded drop-down list. Longer lists get a search box at the top that filters the choices as you type; the first
+// choice ("All categories" and the like) always stays so the filter can be cleared in one click.
 internal sealed class CategoryPicker : ModernButton
 {
+    private const int SearchFrom = 9; // lists this long or longer get the search box
     private readonly RoundedCategoryMenu menu = new();
     private readonly ListBox options = new()
     {
@@ -478,6 +589,10 @@ internal sealed class CategoryPicker : ModernButton
         DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 38, IntegralHeight = false,
         Font = new Font("Segoe UI", 10), Dock = DockStyle.Fill
     };
+    private readonly TextBox filter = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Theme.Input, ForeColor = Theme.Text, Font = new Font("Segoe UI", 10), PlaceholderText = "Search…" };
+    private readonly RoundedInputPanel filterBox = new() { Dock = DockStyle.Top, Height = 40, Padding = new Padding(12, 9, 12, 6) };
+    private readonly Panel filterGap = new() { Dock = DockStyle.Top, Height = 6 };
+    private string[] choices = { "All categories" };
     private string selectedCategory = "All categories";
     public event Action? SelectionChanged;
     [System.ComponentModel.Browsable(false)]
@@ -487,8 +602,10 @@ internal sealed class CategoryPicker : ModernButton
     {
         Width = 218; Height = 44; AccessibleName = "Filter by category";
         Text = "All categories  ▾";
+        filter.AccessibleName = "Search the list";
         var container = new BufferedPanel { BackColor = Theme.Surface, Padding = new Padding(8), Size = new Size(260, 300) };
-        container.Controls.Add(options);
+        filterBox.Controls.Add(filter);
+        container.Controls.Add(options); container.Controls.Add(filterGap); container.Controls.Add(filterBox);
         var host = new ToolStripControlHost(container) { AutoSize = false, Size = container.Size, Margin = Padding.Empty, Padding = Padding.Empty };
         menu.Items.Add(host);
         options.DrawItem += (_, e) =>
@@ -502,7 +619,7 @@ internal sealed class CategoryPicker : ModernButton
             using var path = Theme.Round(row, 8);
             using var fill = new SolidBrush(selected ? Theme.ActiveFill : Theme.Surface);
             e.Graphics.FillPath(fill, path);
-            TextRenderer.DrawText(e.Graphics, options.Items[e.Index].ToString(), options.Font, Rectangle.Inflate(row, -10, 0), selected ? Theme.Accent : Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(e.Graphics, options.Items[e.Index].ToString(), options.Font, Rectangle.Inflate(row, -10, 0), selected ? Theme.Accent : Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
         void Choose()
         {
@@ -510,32 +627,79 @@ internal sealed class CategoryPicker : ModernButton
             selectedCategory = value; Text = value + "  ▾";
             menu.Close(); Focus(); SelectionChanged?.Invoke();
         }
+        void Close() { menu.Close(); Focus(); }
         options.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left && options.IndexFromPoint(e.Location) >= 0) Choose(); };
-        options.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { Choose(); e.SuppressKeyPress = true; } else if (e.KeyCode == Keys.Escape) { menu.Close(); Focus(); e.SuppressKeyPress = true; } };
+        options.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) { Choose(); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Escape) { Close(); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Up && options.SelectedIndex <= 0 && filterBox.Visible) { filter.Focus(); e.SuppressKeyPress = true; }
+        };
+        // Typing while the list has focus goes to the search box.
+        options.KeyPress += (_, e) =>
+        {
+            if (!filterBox.Visible || char.IsControl(e.KeyChar)) return;
+            filter.Focus(); filter.AppendText(e.KeyChar.ToString()); e.Handled = true;
+        };
+        filter.TextChanged += (_, _) => ShowMatches();
+        filter.KeyDown += (_, e) =>
+        {
+            switch (e.KeyCode)
+            {
+                case Keys.Down when options.Items.Count > 0:
+                    options.Focus(); options.SelectedIndex = Math.Min(options.Items.Count - 1, filter.Text.Length > 0 && options.Items.Count > 1 ? 1 : 0); e.SuppressKeyPress = true; break;
+                case Keys.Enter:
+                    // With a search typed, Enter takes the best match rather than the "All …" choice above it.
+                    if (options.Items.Count > 0) options.SelectedIndex = filter.Text.Length > 0 && options.Items.Count > 1 ? 1 : 0;
+                    Choose(); e.SuppressKeyPress = true; break;
+                case Keys.Escape:
+                    if (filter.Text.Length > 0) filter.Clear(); else Close();
+                    e.SuppressKeyPress = true; break;
+            }
+        };
         Click += (_, _) =>
         {
             if (menu.Visible) { menu.Close(); return; }
-            int height = Math.Min(320, options.Items.Count * options.ItemHeight + 16);
+            bool searchable = choices.Length >= SearchFrom;
+            filterBox.Visible = filterGap.Visible = searchable;
+            filter.Text = ""; ShowMatches();
+            int searchHeight = searchable ? filterBox.Height + filterGap.Height : 0;
+            // Room for the whole list (up to about eight rows), so the height doesn't jump while filtering.
+            int height = Math.Min(320 + searchHeight, choices.Length * options.ItemHeight + 16 + searchHeight);
             container.Size = host.Size = new Size(Math.Max(Width, 260), height);
             menu.Size = new Size(host.Width, height);
             options.SelectedItem = selectedCategory;
-            menu.Show(this, new Point(0, Height + 6)); options.Focus();
+            menu.Show(this, new Point(0, Height + 6));
+            if (searchable) filter.Focus(); else options.Focus();
         };
+    }
+    // The first choice stays at the top; the others are those containing the search text.
+    private void ShowMatches()
+    {
+        string text = filter.Text.Trim();
+        var shown = text.Length == 0 ? choices : choices.Take(1).Concat(choices.Skip(1).Where(c => c.Contains(text, StringComparison.OrdinalIgnoreCase))).ToArray();
+        options.BeginUpdate(); options.Items.Clear(); options.Items.AddRange(shown); options.EndUpdate();
+        int at = Array.IndexOf(shown, selectedCategory);
+        if (text.Length == 0 && at >= 0) options.SelectedIndex = at;
+        else if (shown.Length > 0) options.SelectedIndex = shown.Length > 1 ? 1 : 0;
     }
     public void SelectChoice(string choice)
     {
-        if (!options.Items.Cast<string>().Contains(choice)) return;
+        if (!choices.Contains(choice)) return;
         selectedCategory = choice; Text = choice + "  ▾";
     }
     // "New Releases" is pinned right under "All categories"; the rest are alphabetical.
     public void SetCategories(IEnumerable<string> categories) => SetChoices(categories
         .OrderBy(x => x.Trim().StartsWith("New Release", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
         .ThenBy(x => x, StringComparer.OrdinalIgnoreCase), "All categories");
-    public void SetChoices(IEnumerable<string> choices, string firstChoice)
+    public void SetChoices(IEnumerable<string> list, string firstChoice)
     {
-        var values = new[] { firstChoice }.Concat(choices.Distinct(StringComparer.OrdinalIgnoreCase)).ToArray();
-        if (!options.Items.Cast<string>().SequenceEqual(values))
-        { options.BeginUpdate(); options.Items.Clear(); options.Items.AddRange(values); options.EndUpdate(); }
+        var values = new[] { firstChoice }.Concat(list.Where(x => !x.Equals(firstChoice, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase)).ToArray();
+        if (!choices.SequenceEqual(values))
+        {
+            choices = values;
+            options.BeginUpdate(); options.Items.Clear(); options.Items.AddRange(values); options.EndUpdate();
+        }
         selectedCategory = values.FirstOrDefault(x => x.Equals(selectedCategory, StringComparison.OrdinalIgnoreCase)) ?? values[0];
         Text = selectedCategory + "  ▾";
     }
@@ -640,6 +804,92 @@ internal sealed class RoundedScrollBar : Control
         using var thumbBrush = new SolidBrush(hover || dragging ? Theme.Accent : Theme.Thumb);
         e.Graphics.FillPath(thumbBrush, thumb);
     }
+}
+
+// "#" and A–Z beside the library's scroll bar. Click or drag along it to jump; letters with no titles are dimmed and
+// the letter at the top of the view is highlighted.
+internal sealed class AlphabetRail : Control
+{
+    private HashSet<char> available = new();
+    private char current;
+    private int hover = -1;
+    private bool dragging;
+    private char lastChosen;
+    private Font? font;
+    private float fontSize;
+    public event Action<char>? LetterChosen;
+    public event Action<int>? WheelMoved;
+    public AlphabetRail()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Width = 24; BackColor = Theme.Background; Cursor = Cursors.Hand; TabStop = false;
+        AccessibleName = "Jump to letter"; AccessibleRole = AccessibleRole.ScrollBar;
+    }
+    public void SetLetters(IEnumerable<char> letters)
+    {
+        var next = letters.ToHashSet();
+        if (next.SetEquals(available)) return;
+        available = next; Invalidate();
+    }
+    public void SetCurrent(char letter) { if (letter != current) { current = letter; Invalidate(); } }
+    private float K => DeviceDpi / 96f;
+    private float Row => Math.Min(22 * K, Math.Max(1f, Height - 12 * K) / LibrarySort.Letters.Length);
+    private float FirstY => (Height - Row * LibrarySort.Letters.Length) / 2;
+    private int IndexAt(int y) => Math.Clamp((int)Math.Floor((y - FirstY) / Row), 0, LibrarySort.Letters.Length - 1);
+    private void Choose(int y)
+    {
+        char letter = LibrarySort.Letters[IndexAt(y)];
+        if (dragging && letter == lastChosen) return;
+        lastChosen = letter; LetterChosen?.Invoke(letter);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        lastChosen = '\0'; dragging = true; Capture = true; Choose(e.Y);
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int index = IndexAt(e.Y);
+        if (index != hover) { hover = index; Invalidate(); }
+        if (dragging) Choose(e.Y);
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); dragging = false; Capture = false; }
+    protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (!Capture) dragging = false; }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hover >= 0 && !dragging) { hover = -1; Invalidate(); } }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (e is HandledMouseEventArgs handled) handled.Handled = true;
+        WheelMoved?.Invoke(e.Delta);
+        base.OnMouseWheel(e);
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        float row = Row, top = FirstY;
+        // Point size that fits the row (fonts scale with DPI themselves).
+        float size = Math.Clamp(row / K * 0.5f, 6f, 9f);
+        if (font == null || Math.Abs(size - fontSize) > 0.05f) { font?.Dispose(); font = new Font("Segoe UI", size, FontStyle.Bold); fontSize = size; }
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+        for (int i = 0; i < LibrarySort.Letters.Length; i++)
+        {
+            char letter = LibrarySort.Letters[i];
+            var cell = new Rectangle(0, (int)(top + i * row), Width, (int)Math.Ceiling(row));
+            bool has = available.Contains(letter), isCurrent = letter == current;
+            if (isCurrent || i == hover)
+            {
+                float d = Math.Min(Width - 4 * K, row);
+                var dot = new RectangleF((Width - d) / 2, cell.Y + (row - d) / 2, d, d);
+                using var fill = new SolidBrush(isCurrent ? Theme.ActiveFill : Theme.Hover);
+                g.FillEllipse(fill, dot);
+            }
+            Color color = isCurrent ? Theme.Accent : has ? Theme.Text : Theme.Mix(Theme.Background, Theme.Muted, 0.45f); // GDI text ignores alpha
+            TextRenderer.DrawText(g, letter.ToString(), font, cell, color, flags);
+        }
+    }
+    protected override void Dispose(bool disposing) { if (disposing) font?.Dispose(); base.Dispose(disposing); }
 }
 
 internal sealed class RoundedInputPanel : BufferedPanel

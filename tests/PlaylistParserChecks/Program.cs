@@ -203,7 +203,8 @@ using (var metadataClient = new SeriesMetadataClient(cachePath, handler))
     var info = await metadataClient.Details(123, CancellationToken.None);
     Equal(info.Poster, "https://images.example/poster.jpg", "Poster returned");
     Equal((await metadataClient.Details(123, CancellationToken.None)).Cast, info.Cast, "Cached metadata preserved");
-    Equal(handler.Requests, 2, "Cached details avoid extra network request");
+    Equal(info.Backdrop, "https://images.example/bg.jpg", "Main background image chosen at full size for the banner");
+    Equal(handler.Requests, 3, "Cached details avoid extra network requests (search, details, images)");
     metadataClient.Remember(sampleShow, 123);
 }
 using (var metadataClient = new SeriesMetadataClient(cachePath, new MetadataHandler(metadataJson)))
@@ -326,7 +327,34 @@ if (args.Contains("--live"))
     var actual = await live.Details(matches.First(m => m.Name == "Breaking Bad").Id, CancellationToken.None);
     Equal(actual.Description.Length > 0 && actual.Cast.Length > 0 && actual.Episodes.Count > 0 && actual.Poster.StartsWith("https://"), true, "Live TVmaze poster, summary, cast, and episodes returned");
 }
-Console.WriteLine($"Passed {checks} playlist/series/metadata/resume checks.");
+// Alphabetical library order and the letter rail's buckets.
+Equal(LibrarySort.MakeKey("The Matrix"), "MATRIX", "Leading 'The' ignored");
+Equal(LibrarySort.MakeKey("US: CNN"), "CNN", "Channel tag ignored");
+Equal(LibrarySort.MakeKey("[UK] BBC One"), "BBC ONE", "Bracketed tag ignored");
+Equal(LibrarySort.MakeKey("|CA| CBC"), "CBC", "Piped tag ignored");
+Equal(LibrarySort.MakeKey("Élite"), "ELITE", "Accents ignored");
+Equal(LibrarySort.MakeKey("'Allo 'Allo!"), "ALLO 'ALLO!", "Leading punctuation ignored");
+Equal(LibrarySort.MakeKey("Theodore"), "THEODORE", "Only the word 'The' is dropped");
+Equal(LibrarySort.Letter(new ChannelItem { Name = "24" }), '#', "Digits go under #");
+Equal(LibrarySort.Letter(new ChannelItem { Name = "Москва" }), '#', "Non-Latin titles go under #");
+Equal(LibrarySort.Letter(new ChannelItem { Name = "the office" }), 'O', "Letter from the sort key");
+var sorted = LibrarySort.Order(new[] { "Zorro", "The Avengers", "24", "babylon 5", "Élite", "US: CNN" }.Select(n => new ChannelItem { Name = n })).Select(c => c.Name).ToList();
+Equal(string.Join(" | ", sorted), "24 | The Avengers | babylon 5 | US: CNN | Élite | Zorro", "A–Z order with # first");
+var renamed = new ChannelItem { Name = "Alpha" }; _ = renamed.SortKey; renamed.Name = "Zulu";
+Equal(renamed.SortKey, "ZULU", "Sort key follows a renamed item");
+// Live TV languages: by iptv-org feed, main feed, the tvg-id's country, then a country tag in the name.
+var languageIndex = new LanguageIndex();
+languageIndex.Feeds["CNN.us@SD"] = new[] { "English" }; languageIndex.Feeds["TVE.es"] = new[] { "Spanish", "Catalan" };
+languageIndex.Countries["FR"] = "French"; languageIndex.Countries["DE"] = "German";
+string Langs(ChannelItem c) => string.Join("/", languageIndex.For(c));
+Equal(Langs(new ChannelItem { TvgId = "CNN.us@SD" }), "English", "Language from the exact feed");
+Equal(Langs(new ChannelItem { TvgId = "TVE.es@HD" }), "Spanish/Catalan", "Unknown feed falls back to the channel's main feed");
+Equal(Langs(new ChannelItem { TvgId = "Arte.fr@SD" }), "French", "Unlisted channel uses its country's language");
+Equal(Langs(new ChannelItem { Name = "DE: Das Erste" }), "German", "Country tag in the name");
+Equal(Langs(new ChannelItem { Name = "|AR| MBC 1" }), "Arabic", "Language tag in the name");
+Equal(Langs(new ChannelItem { Name = "Some Channel" }), "", "No clue means unknown");
+Equal(PlaylistParser.Parse("#EXTM3U\n#EXTINF:-1 tvg-id=\"CNN.us@SD\" group-title=\"News\",CNN\nhttps://s.example/live/1\n").Single().TvgId, "CNN.us@SD", "tvg-id parsed");
+Console.WriteLine($"Passed {checks} playlist/series/metadata/resume/sort/language checks.");
 
 internal sealed class MetadataHandler(string json) : HttpMessageHandler
 {
@@ -334,7 +362,10 @@ internal sealed class MetadataHandler(string json) : HttpMessageHandler
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
         Requests++;
-        string data = request.RequestUri!.AbsolutePath.Contains("search") ? "[{\"show\":" + json + "}]" : json;
+        string path = request.RequestUri!.AbsolutePath;
+        string data = path.Contains("search") ? "[{\"show\":" + json + "}]"
+            : path.EndsWith("/images") ? """[{"type":"poster","main":true,"resolutions":{"original":{"url":"https://images.example/p.jpg"}}},{"type":"background","main":false,"resolutions":{"original":{"url":"https://images.example/bg2.jpg"}}},{"type":"background","main":true,"resolutions":{"medium":{"url":"https://images.example/bg-medium.jpg"},"original":{"url":"https://images.example/bg.jpg"}}}]"""
+            : json;
         return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(data) });
     }
 }

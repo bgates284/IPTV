@@ -14,8 +14,16 @@ internal sealed class WebGameHost : Control
     private const string Host = "games.stream.local";
     private static Task<CoreWebView2Environment>? environment;
     /// <summary>One browser profile for all of the app's web pages (games and radio visuals), kept with its other data.</summary>
+    /// <remarks>
+    /// DirectComposition is off: when the window fills a monitor (maximized), Windows can present Chromium's
+    /// DirectComposition layers straight to the display, and on some GPUs part of the page then shows as a
+    /// black band until something covers the window (a screenshot overlay, for instance) and forces normal
+    /// composition. Plain composition avoids that at no visible cost for these pages.
+    /// </remarks>
     internal static Task<CoreWebView2Environment> SharedEnvironment() =>
-        environment ??= CoreWebView2Environment.CreateAsync(null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "WebView2"));
+        environment ??= CoreWebView2Environment.CreateAsync(null,
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "WebView2"),
+            new CoreWebView2EnvironmentOptions("--disable-direct-composition"));
     private readonly WebView2 web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Background };
     private readonly Label status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 12), Text = "Starting the game…" };
     private readonly string title, page;

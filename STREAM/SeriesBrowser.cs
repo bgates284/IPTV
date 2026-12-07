@@ -1,3 +1,5 @@
+using System.Drawing.Drawing2D;
+
 namespace STREAM;
 
 internal sealed class SeriesBrowser : BufferedPanel
@@ -29,11 +31,14 @@ internal sealed class SeriesBrowser : BufferedPanel
     public event Action<ChannelItem>? PlayRequested;
     public event Action<ChannelItem, long>? ResumeRequested;
     public event Action<ChannelItem>? FavoriteRequested;
+    public event Action<CastMember>? PersonRequested;
+    private readonly ModernButton back = new() { Text = "‹  All series", Location = new Point(12, 0), Width = 140 };
+    public ChannelItem? Current => series;
+    public void SetBackText(string text) => back.Text = text;
     public SeriesBrowser()
     {
         BackColor = Theme.Background; Dock = DockStyle.Fill; Visible = false;
         var header = new BufferedPanel { Dock = DockStyle.Top, Height = 54 };
-        var back = new ModernButton { Text = "‹  All series", Location = new Point(12, 0), Width = 140 };
         back.Click += (_, _) => BackRequested?.Invoke(); header.Controls.Add(back); header.Controls.Add(metadataMatch);
         var rematch = new ModernButton { Text = "Match show", Location = new Point(170, 0), Width = 128 };
         rematch.Click += (_, _) =>
@@ -71,9 +76,11 @@ internal sealed class SeriesBrowser : BufferedPanel
         episodeHeader.Controls.Add(details); episodeHeader.Controls.Add(seasons); episodeHeader.Controls.Add(play);
         ConfigureTable(); episodePage.Controls.Add(table); episodePage.Controls.Add(tableScroll); episodePage.Controls.Add(episodeInformation); episodePage.Controls.Add(episodeHeader);
         seasons.SelectionChanged += FilterSeason;
+        overview.Cast.PersonClicked += m => PersonRequested?.Invoke(m);
         Controls.Add(overview); Controls.Add(episodePage); Controls.Add(detail); Controls.Add(header);
     }
-    public void Configure(SeriesMetadataClient metadataClient, WatchHistory watchHistory) { client = metadataClient; history = watchHistory; overview.Cast.SetPhotoLookup(metadataClient.PersonPhoto); }
+    private TmdbImages? images;
+    public void Configure(SeriesMetadataClient metadataClient, WatchHistory watchHistory, TmdbImages? bannerImages = null) { client = metadataClient; history = watchHistory; images = bannerImages; overview.Cast.SetPhotoLookup(metadataClient.PersonPhoto); }
     public void ShowSeries(ChannelItem selected)
     {
         request?.Cancel(); request?.Dispose(); request = new CancellationTokenSource();
@@ -82,7 +89,7 @@ internal sealed class SeriesBrowser : BufferedPanel
         detailVersion++;
         overview.Title.Text = selected.Name; overview.SetDescription("Loading description…"); overview.ShowCast(Array.Empty<CastMember>());
         overview.SetFacts(new[] { EpisodeCounts() });
-        overview.Poster.ResetUrl(selected.ArtworkUrl); metadataMatch.Visible = false;
+        overview.Poster.ResetUrl(selected.ArtworkUrl); overview.SetBanner(""); metadataMatch.Visible = false;
         overview.Visible = true; episodePage.Visible = false; RefreshFavorite();
         seasons.SetChoices(Array.Empty<string>(), "All seasons");
         seasons.SetChoices(allEpisodes.Select(c => c.SeasonNumber).Distinct().OrderBy(n => n ?? int.MaxValue).Select(SeriesCatalog.SeasonLabel), "All seasons");
@@ -141,8 +148,20 @@ internal sealed class SeriesBrowser : BufferedPanel
         overview.SetFacts(new[] { Fact("Genres").Replace(", ", "  ·  "), Fact("Network"), EpisodeCounts(), years, rating.Length > 0 ? "★  " + rating : "" });
         overview.ShowCast(result.CastMembers.Count > 0 ? result.CastMembers : CastMember.FromText(result.Cast));
         if (result.Poster.Length > 0) overview.Poster.SetUrl(result.Poster);
+        // Banner: TVmaze's background art at full size (older caches stored the medium copy), else TMDb's backdrop.
+        if (result.Backdrop.Length > 0) overview.SetBanner(result.Backdrop.Replace("/medium_landscape/", "/original_untouched/"));
+        else if (images?.IsConfigured == true && request != null) _ = LoadBanner(result, request.Token, detailVersion);
         detail.Text = client?.ProviderWarning ?? "";
         FilterSeason();
+    }
+    private async Task LoadBanner(SeriesMetadata show, CancellationToken token, int version)
+    {
+        try
+        {
+            string url = await images!.Backdrop(show.ImdbId, show.Name, Year(show.Premiered), true, token);
+            if (!token.IsCancellationRequested && version == detailVersion && metadata == show) overview.SetBanner(url);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException) { }
     }
     private void NoDetails(string message) { detail.Text = message; if (metadata == null) overview.SetDescription("No description available."); }
     private static string Year(string date) => date.Length >= 4 ? date[..4] : "";
@@ -248,13 +267,45 @@ internal sealed class TitleOverview : BufferedPanel
     private readonly BufferedPanel column = new() { Dock = DockStyle.Left, Width = 300 };
     private readonly BufferedPanel copy = new() { Dock = DockStyle.Fill, Padding = new Padding(28, 0, 0, 0) };
     private bool arranging;
+    /// <summary>
+    /// A second, wide image (not the poster) at the top of the page. Its upper part pushes the details down; its lower
+    /// part lies behind the poster and title and fades into the page. It takes no room until one loads.
+    /// </summary>
+    public readonly BannerView Banner = new() { Dock = DockStyle.Top };
     public TitleOverview()
     {
         Padding = new Padding(12, 16, 12, 12); BackColor = Theme.Background;
+        // See-through, so the banner's faded lower part shows behind the poster, title and description.
+        foreach (Control c in new Control[] { column, copy, Title, facts, description, actions }) c.BackColor = Color.Transparent;
         column.Controls.Add(facts); column.Controls.Add(Poster);
         copy.Controls.Add(Cast); copy.Controls.Add(actions); copy.Controls.Add(description); copy.Controls.Add(Title);
-        Controls.Add(copy); Controls.Add(column);
+        Controls.Add(copy); Controls.Add(column); Controls.Add(Banner); // the banner docks first, across the full width
         Resize += (_, _) => Arrange(); actions.SizeChanged += (_, _) => Arrange();
+        Banner.Changed += () => { Arrange(); Invalidate(true); };
+        copy.Paint += PaintTextFrame;
+    }
+    public void SetBanner(string url) => Banner.SetUrl(url);
+    // A faint panel behind the title and description, so they read cleanly over the banner. The labels are see-through,
+    // so they show it from their parent's paint.
+    private void PaintTextFrame(object? sender, PaintEventArgs e)
+    {
+        if (!Title.Visible || Title.Width <= 0) return;
+        float k = DeviceDpi / 96f;
+        // Down to the end of the description's text (its label usually has spare room below), never past the label.
+        int textWidth = Math.Max(1, description.Width);
+        int textHeight = Math.Min(description.Height, TextRenderer.MeasureText(description.Text, description.Font, new Size(textWidth, int.MaxValue), TextFormatFlags.WordBreak).Height);
+        int bottom = Math.Min(description.Bottom, description.Top + textHeight + (int)(10 * k));
+        var frame = Rectangle.FromLTRB(Title.Left - (int)(14 * k), Title.Top + (int)(2 * k), copy.ClientSize.Width - (int)(2 * k), bottom);
+        if (frame.Width <= 0 || frame.Height <= 0) return;
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = Theme.Round(frame, 14 * k);
+        using (var fill = new SolidBrush(Color.FromArgb(70, Theme.Surface))) g.FillPath(fill, path);
+        using (var pen = new Pen(Color.FromArgb(38, Theme.Text), Math.Max(1f, k))) g.DrawPath(pen, path);
+    }
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        base.OnPaintBackground(e);
+        if (Banner.Render(ClientSize.Width - Padding.Horizontal) is Bitmap banner) e.Graphics.DrawImageUnscaled(banner, Padding.Left, Padding.Top);
     }
     /// <summary>Buttons appear left to right in the order given, aligned to the bottom-right corner.</summary>
     public void AddActions(params Control[] buttons) { foreach (var b in buttons.Reverse()) actions.Controls.Add(b); Arrange(); }
@@ -271,6 +322,8 @@ internal sealed class TitleOverview : BufferedPanel
         try
         {
             float k = DeviceDpi / 96f;
+            int spacer = Banner.Measure(ClientSize.Width - Padding.Horizontal, ClientSize.Height);
+            if (Banner.Height != spacer) { Banner.Height = spacer; PerformLayout(); } // so the column below is measured at its new height
             column.Width = Math.Clamp(ClientSize.Width * 28 / 100, (int)(140 * k), (int)(320 * k));
             facts.Padding = new Padding(0, (int)(12 * k), 0, 0);
             facts.Height = facts.Text.Length == 0 ? 0 : TextRenderer.MeasureText(facts.Text, facts.Font, new Size(column.Width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.HorizontalCenter).Height + (int)(18 * k);
@@ -282,26 +335,146 @@ internal sealed class TitleOverview : BufferedPanel
             description.Height = Math.Max((int)(48 * k), Math.Min(wanted, room));
             // The column may have changed width during a parent layout pass, which defers docking; redo it now so
             // the title and description start beside the poster rather than underneath it.
-            PerformLayout(); copy.PerformLayout();
+            PerformLayout(); copy.PerformLayout(); copy.Invalidate(true);
         }
         finally { arranging = false; }
     }
 }
 
+// The details page's banner: a wide image shown at its own resolution, never enlarged. It fills the page width when the
+// image is wide enough (scaled down if needed), or is centred with its sides fading into the page when it isn't. The
+// control itself is only a see-through spacer for the banner's upper part; the page paints the whole image behind its
+// content, and the lower part fades out behind the poster and title.
+internal sealed class BannerView : Control
+{
+    private const float MaxPageShare = 0.54f;  // of the page's height
+    private const float SolidShare = 0.62f;    // of the banner: the part that pushes the details down
+    private readonly ArtworkCache images = new(1920, 1080, 4, 12 * 1024 * 1024);
+    private string url = "";
+    private int fullHeight;
+    private Bitmap? rendered;
+    private (string Url, Bitmap Image, int Width, int Height, int Theme)? renderedKey;
+    public event Action? Changed;
+    public BannerView()
+    {
+        SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent; Height = 0; TabStop = false;
+        images.Changed += () => { if (!IsDisposed) Changed?.Invoke(); };
+    }
+    public void SetUrl(string value)
+    {
+        if (value == url) return;
+        url = value; Changed?.Invoke();
+    }
+    private float K => DeviceDpi / 96f;
+    /// <summary>Sizes the banner for the page and returns the spacer height (0 when there is no banner).</summary>
+    public int Measure(int width, int pageHeight)
+    {
+        var image = images.Get(url);
+        fullHeight = image == null || pageHeight < 560 * K || width < 320 * K ? 0
+            : Math.Min((int)(image.Height * Math.Min(1f, (float)width / image.Width)), (int)(pageHeight * MaxPageShare));
+        return (int)(fullHeight * SolidShare);
+    }
+    /// <summary>The banner, faded at the bottom and sides, at the given width; null when there is none.</summary>
+    public Bitmap? Render(int width)
+    {
+        var image = images.Get(url);
+        if (image == null || fullHeight <= 0 || width <= 0) return null;
+        var key = (url, image, width, fullHeight, Theme.Version);
+        if (rendered != null && renderedKey == key) return rendered;
+        rendered?.Dispose(); renderedKey = key;
+        int height = fullHeight;
+        rendered = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(rendered);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float scale = Math.Min(1f, (float)width / image.Width);
+        int drawn = (int)Math.Round(image.Width * scale);
+        var dest = new Rectangle((width - drawn) / 2, 0, drawn, height);
+        // Crop to the banner's height, a little above centre where faces and titles usually sit.
+        float sourceHeight = Math.Min(image.Height, height / scale);
+        var source = new RectangleF(0, (image.Height - sourceHeight) * 0.4f, image.Width, sourceHeight);
+        g.InterpolationMode = scale >= 1f ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic; // 1:1 when it fits
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        // Mirrored edges: otherwise the outermost pixels blend with "nothing" and leave a faint line down each side.
+        using (var edges = new System.Drawing.Imaging.ImageAttributes())
+        {
+            edges.SetWrapMode(WrapMode.TileFlipXY);
+            g.DrawImage(image, dest, source.X, source.Y, source.Width, source.Height, GraphicsUnit.Pixel, edges);
+        }
+        g.PixelOffsetMode = PixelOffsetMode.Default;
+        // Round the two top corners by clearing outside their arcs (a clipped draw leaves a soft edge down the sides
+        // that shows as a faint line in the fade).
+        float r = 12 * K;
+        using (var corners = new GraphicsPath())
+        {
+            corners.AddRectangle(new RectangleF(dest.X - 1, -1, r + 1, r + 1)); corners.AddRectangle(new RectangleF(dest.Right - r, -1, r + 1, r + 1));
+            using var round = Theme.Round(new RectangleF(dest.X, 0, dest.Width, height + 2 * r), r);
+            using var outside = new Region(corners); outside.Exclude(round);
+            var mode = g.CompositingMode; g.CompositingMode = CompositingMode.SourceCopy;
+            using (var clear = new SolidBrush(Color.Transparent)) g.FillRegion(clear, outside);
+            g.CompositingMode = mode;
+        }
+        g.SmoothingMode = SmoothingMode.None; // plain rectangle fills: smoothing would leave the edge pixel columns unfaded
+        if (drawn < width)
+        {
+            int fade = Math.Min(drawn / 5, (int)(140 * K));
+            var left = new Rectangle(dest.X - 1, 0, fade + 1, height);
+            var right = new Rectangle(dest.Right - fade, 0, fade + 1, height);
+            using (var brush = new LinearGradientBrush(left, Theme.Background, Color.FromArgb(0, Theme.Background), 0f)) g.FillRectangle(brush, left);
+            using (var brush = new LinearGradientBrush(right, Color.FromArgb(0, Theme.Background), Theme.Background, 0f)) g.FillRectangle(brush, right);
+        }
+        // Fade into the page from just above the poster and title down to the banner's bottom edge.
+        int fadeTop = (int)(height * (SolidShare - 0.22f));
+        var bottom = new Rectangle(0, fadeTop, width, height - fadeTop);
+        // The brush spans a little more than the fill: GDI+ otherwise wraps the gradient onto its first row and column,
+        // which shows as thin lines.
+        using (var brush = new LinearGradientBrush(Rectangle.Inflate(bottom, 2, 2), Color.FromArgb(0, Theme.Background), Theme.Background, 90f)
+        {
+            InterpolationColors = new ColorBlend
+            {
+                Colors = new[] { Color.FromArgb(0, Theme.Background), Color.FromArgb(140, Theme.Background), Color.FromArgb(220, Theme.Background), Theme.Background },
+                Positions = new[] { 0f, 0.4f, 0.75f, 1f }
+            }
+        })
+            g.FillRectangle(brush, bottom);
+        return rendered;
+    }
+    protected override void Dispose(bool disposing) { if (disposing) { images.Dispose(); rendered?.Dispose(); } base.Dispose(disposing); }
+}
+
+// The poster sits on the page (and the banner's fade): only a missing poster gets a placeholder card.
 internal sealed class PosterView : BufferedPanel
 {
     private readonly ArtworkCache images = new(420, 630);
     private string url = "";
     private string fallback = "";
-    public PosterView() { images.Changed += () => { if (!IsDisposed) Invalidate(); }; BackColor = Theme.Surface; }
+    public PosterView() { images.Changed += () => { if (!IsDisposed) Invalidate(); }; BackColor = Color.Transparent; }
     public void SetUrl(string value) { if (fallback.Length == 0) fallback = value; url = value; Invalidate(); }
     public void ResetUrl(string value) { fallback = value; url = value; Invalidate(); }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e); var image = images.Get(url) ?? (url == fallback ? null : images.Get(fallback));
-        if (image == null) { TextRenderer.DrawText(e.Graphics, Text.Length>0 ? Text : "SERIES", Font, ClientRectangle, Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter); return; }
+        var g = e.Graphics; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        if (image == null)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var card = Rectangle.Inflate(ClientRectangle, -6, -6);
+            using (var path = Theme.Round(card, 12 * DeviceDpi / 96f)) using (var fill = new SolidBrush(Theme.Surface)) g.FillPath(fill, path);
+            TextRenderer.DrawText(g, Text.Length>0 ? Text : "SERIES", Font, card, Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
         float scale = Math.Min((Width-12f)/image.Width, (Height-12f)/image.Height);
-        e.Graphics.DrawImage(image, new Rectangle((int)((Width-image.Width*scale)/2), 6, (int)(image.Width*scale), (int)(image.Height*scale)));
+        var picture = new Rectangle((int)((Width-image.Width*scale)/2), 6, (int)(image.Width*scale), (int)(image.Height*scale));
+        // A slim mat and hairline frame around the poster.
+        float k = DeviceDpi / 96f;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var mat = Rectangle.Inflate(picture, (int)Math.Round(3 * k), (int)Math.Round(3 * k));
+        using (var path = Theme.Round(mat, 6 * k))
+        {
+            using (var fill = new SolidBrush(Theme.Surface)) g.FillPath(fill, path);
+            g.DrawImage(image, picture);
+            using var pen = new Pen(Theme.Mix(Theme.Surface, Theme.Text, 0.28f), Math.Max(1f, k)); g.DrawPath(pen, path);
+        }
     }
     protected override void Dispose(bool disposing) { if (disposing) images.Dispose(); base.Dispose(disposing); }
 }

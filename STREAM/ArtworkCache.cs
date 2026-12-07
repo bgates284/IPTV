@@ -6,7 +6,8 @@ internal sealed class ArtworkCache : IDisposable
     private readonly int maxWidth;
     private readonly int maxHeight;
     private readonly int capacity;
-    public ArtworkCache(int maxWidth = 320, int maxHeight = 180, int capacity = 256) { this.maxWidth = maxWidth; this.maxHeight = maxHeight; this.capacity = Math.Max(1, capacity); }
+    private readonly int maxBytes;
+    public ArtworkCache(int maxWidth = 320, int maxHeight = 180, int capacity = 256, int maxBytes = 4 * 1024 * 1024) { this.maxWidth = maxWidth; this.maxHeight = maxHeight; this.capacity = Math.Max(1, capacity); this.maxBytes = maxBytes; }
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(12) };
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<string, Bitmap> images = new(StringComparer.Ordinal);
@@ -34,7 +35,7 @@ internal sealed class ArtworkCache : IDisposable
             {
                 using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, lifetime.Token);
                 response.EnsureSuccessStatusCode();
-                const int limit = 4 * 1024 * 1024;
+                int limit = maxBytes;
                 if (response.Content.Headers.ContentLength > limit) return null;
                 using var stream = await response.Content.ReadAsStreamAsync(lifetime.Token);
                 using var bytes = new MemoryStream();
@@ -47,7 +48,8 @@ internal sealed class ArtworkCache : IDisposable
                 bytes.Position = 0;
                 using var original = Image.FromStream(bytes, false, true);
                 if ((long)original.Width * original.Height > 16_000_000) return null;
-                float scale = Math.Min((float)maxWidth / original.Width, (float)maxHeight / original.Height);
+                // Shrink large images to the cache's size; small ones keep their own resolution (never enlarged here).
+                float scale = Math.Min(1f, Math.Min((float)maxWidth / original.Width, (float)maxHeight / original.Height));
                 var thumbnail = new Bitmap(Math.Max(1, (int)(original.Width * scale)), Math.Max(1, (int)(original.Height * scale)));
                 try
                 {

@@ -19,11 +19,14 @@ internal sealed class MovieBrowser : BufferedPanel
     public event Action? BackRequested;
     public event Action<ChannelItem>? PlayRequested;
     public event Action<ChannelItem>? FavoriteRequested;
+    public event Action<CastMember>? PersonRequested;
+    private readonly ModernButton back = new() { Text="‹  Library", Location=new Point(12,0), Width=140 };
+    public ChannelItem? Current => movie;
+    public void SetBackText(string text) => back.Text=text;
     public MovieBrowser()
     {
         Dock=DockStyle.Fill; Visible=false; BackColor=Theme.Background;
         var header=new BufferedPanel { Dock=DockStyle.Top, Height=54 };
-        var back=new ModernButton { Text="‹  Library", Location=new Point(12,0), Width=140 };
         back.Click+=(_,_)=>BackRequested?.Invoke();
         var rematch=new ModernButton { Text="Match movie", Location=new Point(170,0), Width=130 };
         rematch.Click+=(_,_)=> { if(movie!=null) BeginLoad(movie,true); };
@@ -43,15 +46,17 @@ internal sealed class MovieBrowser : BufferedPanel
             if(target.Item!=null) ResumeRequested?.Invoke(target.Item,target.Position);
         };
         favorite.Click+=(_,_)=> { if(movie!=null) { FavoriteRequested?.Invoke(movie); RefreshFavorite(); } };
+        overview.Cast.PersonClicked+=m=>PersonRequested?.Invoke(m);
         overview.Poster.Text="MOVIE"; overview.AddActions(favorite, resume, watch);
         status.TextChanged+=(_,_)=>status.Visible=status.Text.Length>0;
         Controls.Add(overview); Controls.Add(status); Controls.Add(header);
     }
     // Headshots come from TVmaze people search, since OMDb lists cast names only.
-    public void Configure(OmdbMetadataClient metadataClient, WatchHistory? watchHistory=null, SeriesMetadataClient? people=null) { client=metadataClient; history=watchHistory; overview.Cast.SetPhotoLookup(people==null ? null : people.PersonPhoto); }
+    private TmdbImages? images;
+    public void Configure(OmdbMetadataClient metadataClient, WatchHistory? watchHistory=null, SeriesMetadataClient? people=null, TmdbImages? bannerImages=null) { client=metadataClient; history=watchHistory; images=bannerImages; overview.Cast.SetPhotoLookup(people==null ? null : people.PersonPhoto); }
     public void ShowMovie(ChannelItem selected)
     {
-        movie=selected; overview.Title.Text=selected.Name; overview.Poster.ResetUrl(selected.ArtworkUrl); overview.ShowCast(Array.Empty<CastMember>()); overview.SetFacts(Array.Empty<string>());
+        movie=selected; overview.Title.Text=selected.Name; overview.Poster.ResetUrl(selected.ArtworkUrl); overview.SetBanner(""); overview.ShowCast(Array.Empty<CastMember>()); overview.SetFacts(Array.Empty<string>());
         overview.SetDescription("Loading description…"); status.Text="";
         matches.Clear(); matchPicker.Visible=false; RefreshFavorite(); RefreshProgress(); BeginLoad(selected,false);
     }
@@ -76,7 +81,9 @@ internal sealed class MovieBrowser : BufferedPanel
         if(client?.IsConfigured!=true)
         {
             overview.SetDescription("No movie description is available yet.\n\nYou can watch this movie or add it to Favorites. A free OMDb key in Settings enables descriptions, cast, ratings, and other movie information.");
-            status.Text="Playlist artwork and playback are available."; return;
+            status.Text="Playlist artwork and playback are available.";
+            // Without OMDb there is no IMDb id; the playlist title and year still find most banners.
+            var lookup=MovieCatalog.Lookup(selected.Name); _=LoadBanner("",lookup.Title,lookup.Year,request.Token,current); return;
         }
         status.Text="Loading movie information…"; _=FindMovie(selected,force,request.Token,current);
     }
@@ -120,7 +127,19 @@ internal sealed class MovieBrowser : BufferedPanel
         overview.SetFacts(new[] { Fact("Genres").Replace(", ","  ·  "), string.Join("  ·  ",new[] { Fact("Certificate"),Fact("Runtime") }.Where(v=>v.Length>0)), Fact("Released"), rating.Length>0 ? "★  "+rating : "" });
         overview.ShowCast(CastMember.FromText(result.Cast));
         if(result.Poster.Length>0) overview.Poster.SetUrl(result.Poster);
+        if(request!=null) _=LoadBanner(result.ImdbId,result.Name,result.Year,request.Token,version);
         status.Text="";
+    }
+    // The banner is a wide TMDb backdrop (needs a free TMDb key in Settings); without one the page has no banner.
+    private async Task LoadBanner(string imdbId,string title,string year,CancellationToken token,int current)
+    {
+        if(images?.IsConfigured!=true) return;
+        try
+        {
+            string url=await images.Backdrop(imdbId,title,year,false,token);
+            if(!token.IsCancellationRequested && current==version) overview.SetBanner(url);
+        }
+        catch(Exception ex) when(ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException) { }
     }
     protected override void Dispose(bool disposing) { if(disposing) { request?.Cancel(); request?.Dispose(); } base.Dispose(disposing); }
 }
