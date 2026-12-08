@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Music</title>
+  <link rel="stylesheet" href="music.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="rail" id="rail"></nav>
+    <main class="main">
+      <form class="search" id="search-form">
+        <input id="search" type="text" placeholder="Search songs, artists, albums, playlists…" autocomplete="off" spellcheck="false">
+        <button class="btn primary" type="submit">Search</button>
+      </form>
+      <div class="head" id="head"></div>
+      <div class="list" id="list"></div>
+    </main>
+  </div>
+  <!-- The web app plays songs in YouTube's embedded player, which has to be on view; the desktop app doesn't use it. -->
+  <div class="embed idle" id="embed-box"><div id="embed"></div></div>
+  <footer class="bar" id="bar">
+    <img class="art" id="now-art" alt="" hidden>
+    <div class="now">
+      <div class="title" id="now-title">Nothing playing</div>
+      <div class="sub" id="now-sub">Search for a song to start</div>
+    </div>
+    <div class="transport">
+      <div class="buttons">
+        <button class="icon" id="shuffle" title="Shuffle"></button>
+        <button class="icon" id="prev" title="Previous"></button>
+        <button class="icon play" id="play" title="Play / pause (Space)"></button>
+        <button class="icon" id="next" title="Next"></button>
+        <button class="icon" id="repeat" title="Repeat"></button>
+      </div>
+      <div class="seek">
+        <span id="time">0:00</span>
+        <input id="seek" type="range" min="0" max="1000" value="0" disabled>
+        <span id="length">0:00</span>
+      </div>
+    </div>
+    <div class="extras">
+      <button class="icon" id="favorite" title="Favorite"></button>
+      <button class="icon" id="autoplay" title="Keep playing similar songs when the queue ends"></button>
+      <input id="volume" type="range" min="0" max="100" value="80" title="Volume">
+    </div>
+  </footer>
+  <div class="menu" id="menu" hidden></div>
+  <div class="veil" id="veil" hidden><div class="dialog" id="dialog"></div></div>
+  <div class="toast" id="toast" hidden></div>
+  <script src="music.js"></script>
+</body>
+</html>

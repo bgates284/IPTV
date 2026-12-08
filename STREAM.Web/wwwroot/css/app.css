@@ -173,6 +173,9 @@ body.expanded #chrome, body.expanded #sidebar { display: none; }
 .yt-card div { padding: 8px 12px 10px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .yt-card button { position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,.6); border: 0; color: #fff; border-radius: 8px; cursor: pointer; width: 28px; height: 28px; }
 
+/* Music: a page of its own (wwwroot/music), which the desktop app shows too. */
+#music-frame { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: var(--bg); }
+
 /* Games. */
 #games-view > div { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .games-menu { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px; padding: 4px 4px 12px; align-content: start; outline: none; }

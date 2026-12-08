@@ -33,6 +33,8 @@
     <!-- Radio visuals: the web app's visualizer page, shown in WebView2 by RadioVisualsHost. -->
     <Content Include="..\STREAM.Web\wwwroot\visuals\**\*" Link="web\visuals\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\js\visualizer.js" Link="web\js\visualizer.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Music: the web app's Music page, shown in WebView2 by MusicHost. -->
+    <Content Include="..\STREAM.Web\wwwroot\music\**\*" Link="web\music\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="LibVLCSharp" Version="3.9.4" />
     <!-- On the Windows 10 framework LibVLCSharp also brings in the Windows App SDK for its WinUI player, which this
          WinForms app doesn't use and which breaks single-file publishing; leave it out. -->

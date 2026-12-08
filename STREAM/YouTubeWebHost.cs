@@ -67,12 +67,19 @@ internal sealed class YouTubeWebHost : Control
     // uBlock Origin Lite: installed once, then refreshed when a newer release is out (checked at most weekly).
     private async Task EnsureAdBlockAsync(CoreWebView2Profile profile)
     {
-        string root = Path.Combine(DataDir, "ublock-lite"), stamp = Path.Combine(root, "version.txt");
+        if (await InstallAdBlockAsync(profile, DataDir, http)) return;
+        Problem = "The YouTube ad blocker couldn't be set up, so ads may appear. It will be tried again next time.";
+        ProblemChanged?.Invoke(this, EventArgs.Empty);
+    }
+    /// <summary>Installs or refreshes uBlock Origin Lite in a WebView2 profile kept under <paramref name="dataDir"/> (the Music section uses it too); false if it couldn't.</summary>
+    internal static async Task<bool> InstallAdBlockAsync(CoreWebView2Profile profile, string dataDir, HttpClient http)
+    {
+        string root = Path.Combine(dataDir, "ublock-lite"), stamp = Path.Combine(root, "version.txt");
         try
         {
             var installed = (await profile.GetBrowserExtensionsAsync()).Where(e => e.Name.Contains("uBlock", StringComparison.OrdinalIgnoreCase)).ToList();
             bool fresh = File.Exists(stamp) && DateTime.UtcNow - File.GetLastWriteTimeUtc(stamp) < TimeSpan.FromDays(7);
-            if (installed.Count > 0 && fresh) { foreach (var e in installed.Where(e => !e.IsEnabled)) await e.EnableAsync(true); return; }
+            if (installed.Count > 0 && fresh) { foreach (var e in installed.Where(e => !e.IsEnabled)) await e.EnableAsync(true); return true; }
 
             string have = File.Exists(stamp) ? (await File.ReadAllTextAsync(stamp)).Trim() : "";
             using var release = JsonDocument.Parse(await http.GetStringAsync(ReleaseApi));
@@ -80,7 +87,7 @@ internal sealed class YouTubeWebHost : Control
             string? url = release.RootElement.GetProperty("assets").EnumerateArray()
                 .Select(a => (Name: a.GetProperty("name").GetString() ?? "", Url: a.GetProperty("browser_download_url").GetString() ?? ""))
                 .FirstOrDefault(a => a.Name.EndsWith(".chromium.zip", StringComparison.OrdinalIgnoreCase)).Url;
-            if (installed.Count > 0 && tag == have) { File.SetLastWriteTimeUtc(stamp, DateTime.UtcNow); return; }
+            if (installed.Count > 0 && tag == have) { File.SetLastWriteTimeUtc(stamp, DateTime.UtcNow); return true; }
             if (string.IsNullOrEmpty(url) || !url.StartsWith("https://github.com/uBlockOrigin/", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
 
             byte[] zip = await http.GetByteArrayAsync(url);
@@ -93,12 +100,12 @@ internal sealed class YouTubeWebHost : Control
             await File.WriteAllTextAsync(stamp, tag);
             // Older copies on disk are no longer used.
             foreach (var dir in Directory.GetDirectories(root)) if (!string.Equals(dir, folder, StringComparison.OrdinalIgnoreCase)) try { Directory.Delete(dir, true); } catch (IOException) { }
+            return true;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or JsonException or KeyNotFoundException
             or IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException or ArgumentException)
         {
-            Problem = "The YouTube ad blocker couldn't be set up, so ads may appear. It will be tried again next time.";
-            ProblemChanged?.Invoke(this, EventArgs.Empty);
+            return false;
         }
     }
 

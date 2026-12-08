@@ -80,6 +80,11 @@ public sealed class MainForm : Form
     private readonly Label youTubeMessage = Label("Starting YouTube…", 11, Theme.Muted);
     private readonly ModernButton youTubeRetry = new() { Text = "▷  Open YouTube", Width = 170, Visible = false, Active = true };
     private bool youTubeOpen;
+    // Music: STREAM's own music player (search, queue, favorites and playlists; see MusicHost), started the first
+    // time the section is opened. It keeps playing while you browse other sections, and pauses when a channel,
+    // film, station or YouTube takes over.
+    private readonly BufferedPanel musicPanel = new() { Dock = DockStyle.Fill, Visible = false, BackColor = Theme.Background };
+    private MusicHost? musicWeb;
     // Games: a picker of built-in games; the chosen game runs in the library area until Esc or "Games".
     private static readonly GameInfo[] GameList =
     {
@@ -131,8 +136,8 @@ public sealed class MainForm : Form
     // Fullscreen playback hides the pointer after a short pause; any movement brings it back.
     private readonly System.Windows.Forms.Timer cursorTimer = new() { Interval = 200 };
     private Point lastCursor; private DateTime lastCursorMove = DateTime.Now; private bool cursorHidden;
-    private static readonly string[] NavNames = { "Live TV", "Movies", "Series", "Radio", "Kids", "Favorites", "YouTube", "Games", "Settings" };
-    private static readonly string[] NavIcons = { "◉", "▶", "▤", "♫", "☺", "★", "▷", "◆", "⚙" };
+    private static readonly string[] NavNames = { "Live TV", "Movies", "Series", "Radio", "Music", "Kids", "Favorites", "YouTube", "Games", "Settings" };
+    private static readonly string[] NavIcons = { "◉", "▶", "▤", "♫", "♪", "☺", "★", "▷", "◆", "⚙" };
     private readonly List<Control> wideSidebarOnly = new();
     private readonly List<Control> compactPlayerHidden = new();
     private bool ShelvesVisible => view is "Movies" or "Series";
@@ -284,7 +289,7 @@ public sealed class MainForm : Form
         youTubeRetry.Click += (_, _) => StartYouTube();
         youTubePanel.Controls.Add(youTubeMessage); youTubePanel.Controls.Add(youTubeActions);
         youTubePanel.SizeChanged += (_, _) => SyncYouTube();
-        library.Controls.Add(youTubePanel);
+        library.Controls.Add(youTubePanel); library.Controls.Add(musicPanel);
         var gamesHeader = new BufferedPanel { Dock = DockStyle.Top, Height = 64 };
         var gamesTitle = Label("Games", 22, Theme.Text); gamesTitle.Dock = DockStyle.Fill; gamesHeader.Controls.Add(gamesTitle);
         var gameHeader = new BufferedPanel { Dock = DockStyle.Top, Height = 58 };
@@ -326,8 +331,16 @@ public sealed class MainForm : Form
     {
         CloseDetailsViews();
         view = name; heading.Text = name; shelf = ShelfAll; inNews = false;
-        bool youTubeView = name == "YouTube", gamesView = name == "Games";
-        youTubePanel.Visible = youTubeView; gamesPanel.Visible = gamesView; grid.Visible = libraryHeader.Visible = !youTubeView && !gamesView;
+        bool youTubeView = name == "YouTube", gamesView = name == "Games", musicView = name == "Music";
+        youTubePanel.Visible = youTubeView; gamesPanel.Visible = gamesView; musicPanel.Visible = musicView;
+        grid.Visible = libraryHeader.Visible = !youTubeView && !gamesView && !musicView;
+        if (musicView && musicWeb == null)
+        {
+            musicWeb = new MusicHost { Dock = DockStyle.Fill };
+            musicWeb.ProblemChanged += (_, _) => BeginInvoke(() => status.Text = musicWeb?.Problem ?? "");
+            musicPanel.Controls.Add(musicWeb);
+        }
+        if (youTubeView) musicWeb?.PauseMedia();
         if (gamesView) ShowGamesMenu();
         foreach (var pair in nav) { pair.Value.Active = pair.Key == name; pair.Value.Invalidate(); }
         if (name == "Radio") { radioCountryDefault = true; LoadRadio(); }
@@ -604,7 +617,7 @@ public sealed class MainForm : Form
         library.SuspendLayout(); movieBrowser.CancelLoading(); personBrowser.CancelLoading();
         detailsHistory.Clear(); currentDetails = null;
         seriesBrowser.Visible = movieBrowser.Visible = personBrowser.Visible = false;
-        grid.Visible = libraryHeader.Visible = view is not ("YouTube" or "Games"); library.ResumeLayout(true);
+        grid.Visible = libraryHeader.Visible = view is not ("YouTube" or "Games" or "Music"); library.ResumeLayout(true);
     }
     private void EnterNews()
     {
@@ -726,6 +739,7 @@ public sealed class MainForm : Form
     private void StartPlayback(ChannelItem channel, long resumePosition)
     {
         CaptureProgress();
+        musicWeb?.PauseMedia();
         WaitForStop();
         player.Stop();
         endedRecorded = false;
@@ -828,7 +842,7 @@ public sealed class MainForm : Form
         status.Text = $"●  M3U loaded: {channels.Count:N0} channels" + (order.Count > 1 ? $" from {loaded} playlists" : "") + (failed > 0 ? $"  •  {failed} unavailable" : "");
     }
     internal static List<ChannelItem> ParsePlaylist(string data) => PlaylistParser.Parse(data);
-    private void OpenThemes() { using var dialog = new ThemesForm(settings, SaveSettings); dialog.ShowDialog(this); }
+    private void OpenThemes() { using var dialog = new ThemesForm(settings, SaveSettings); dialog.ShowDialog(this); musicWeb?.ApplyTheme(); }
     private async void OpenSettings()
     {
         using var dialog = new SettingsForm(settings, SaveSettings);

@@ -14,7 +14,7 @@ import { load, loadSettings, save, saveSettings } from "./store.js";
 import { importDesktop, importOnFirstRun } from "./desktop-import.js";
 
 const $ = (id) => document.getElementById(id);
-const NAV = [["Live TV", "◉"], ["Movies", "▶"], ["Series", "▤"], ["Radio", "♫"], ["Kids", "☺"], ["Favorites", "★"], ["YouTube", "▷"], ["Games", "◆"], ["Settings", "⚙"]];
+const NAV = [["Live TV", "◉"], ["Movies", "▶"], ["Series", "▤"], ["Radio", "♫"], ["Music", "♪"], ["Kids", "☺"], ["Favorites", "★"], ["YouTube", "▷"], ["Games", "◆"], ["Settings", "⚙"]];
 const SHELF_ALL = "All", SHELF_RECENT = "Recently watched", SHELF_FAVORITES = "Favorites";
 const FAV_ALL = "All", FAV_MOVIES = "Movies", FAV_SHOWS = "Shows", FAV_LIVE = "Live & Radio";
 const PHONE_MORE = ["Kids", "YouTube", "Games", "Settings"]; // behind "More" on phones
@@ -68,7 +68,7 @@ for (const [name, icon] of NAV) {
   navButtons.set(name, b); $("nav").append(b);
 }
 
-// Phones: the tab bar holds five sections plus More, which opens a sheet with the rest (and Themes).
+// Phones: the tab bar holds six sections plus More, which opens a sheet with the rest (and Themes).
 const moreButton = document.createElement("button");
 moreButton.className = "nav-button more"; moreButton.title = "More"; moreButton.setAttribute("aria-label", "More");
 moreButton.innerHTML = `<span class="icon">⋯</span><span class="label">More</span>`;
@@ -90,8 +90,11 @@ function switchView(name) {
   $("heading").textContent = name;
   for (const [n, b] of navButtons) b.classList.toggle("active", n === name);
   moreButton.classList.toggle("active", PHONE_MORE.includes(name));
-  $("library-view").hidden = name === "YouTube" || name === "Games";
+  $("library-view").hidden = name === "YouTube" || name === "Games" || name === "Music";
   $("youtube-view").hidden = name !== "YouTube";
+  $("music-view").hidden = name !== "Music";
+  // The Music page is loaded the first time it is opened, and then stays (it keeps playing in other sections).
+  if (name === "Music" && !$("music-frame").getAttribute("src")) $("music-frame").src = "music/index.html";
   $("games-view").hidden = name !== "Games";
   if (name === "Games") renderGamesMenu();
   if (name === "YouTube") renderYouTubeRecent();
@@ -133,7 +136,7 @@ function applyFilters(keepScroll = false) {
   grid.server = server;
   if (view === "Radio") return applyRadioFilters(keepScroll);
   if (view === "Live TV" && inNews) return applyNewsFilters(keepScroll);
-  if (view === "YouTube" || view === "Games") return;
+  if (view === "YouTube" || view === "Games" || view === "Music") return;
   const seen = new Set();
   const source = view === "Favorites" ? [...channels, ...radioFavorites, ...newsChannels].filter((c) => !seen.has(c.url) && seen.add(c.url)) : [...channels, ...radioFavorites];
   let items = source.filter((c) => catalog.inView(c, view));
@@ -193,7 +196,7 @@ function closeDetails() {
   if (!details.visible) return;
   closeLayer("details");
   details.hide();
-  $("library-view").hidden = view === "YouTube" || view === "Games";
+  $("library-view").hidden = view === "YouTube" || view === "Games" || view === "Music";
   if (!$("library-view").hidden) grid.el.focus();
 }
 
@@ -302,8 +305,10 @@ function toggleFavorite(c) {
 }
 
 // ---- Playback -------------------------------------------------------------------------------------------
+// Music (a page of its own, in #music-frame) gives way when a channel, film, station or video starts.
+function pauseMusic() { $("music-frame").contentWindow?.postMessage({ type: "stream-pause" }, location.origin); }
 function startPlayback(item, resumeMs) {
-  captureProgress();
+  captureProgress(); pauseMusic();
   stopYouTube();
   endedRecorded = false; nextHistorySave = Date.now() + 10000;
   current = item;
@@ -511,7 +516,7 @@ function youTubeId(text) {
 }
 const recentVideos = () => load("youtube-recent", []);
 async function playYouTube(id, title) {
-  captureProgress(); player.stop();
+  captureProgress(); player.stop(); pauseMusic();
   current = catalog.newItem({ kind: "YouTube", name: title || "YouTube video", url: "https://www.youtube.com/watch?v=" + id });
   const frame = $("youtube-frame");
   frame.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`;
@@ -638,6 +643,7 @@ function focusMenu() { navButtons.get(view)?.focus(); }
 function focusContent() {
   if (!$("games-view").hidden) (pageGame ? $("game-frame").contentWindow : games.game ? $("game-canvas") : $("games-menu")).focus();
   else if (!$("youtube-view").hidden) $("youtube-input").focus();
+  else if (!$("music-view").hidden) $("music-frame").contentWindow?.focus();
   else if (details.visible) details.root.querySelector("button")?.focus();
   else grid.el.focus();
 }

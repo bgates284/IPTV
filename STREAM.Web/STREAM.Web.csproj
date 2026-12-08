@@ -7,4 +7,9 @@
     <RootNamespace>STREAM.Web</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- The Music section's song search, shared with the desktop app. -->
+    <Compile Include="..\STREAM\MusicCatalog.cs" Link="MusicCatalog.cs" />
+  </ItemGroup>
+
 </Project>

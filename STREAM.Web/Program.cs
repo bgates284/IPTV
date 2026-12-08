@@ -40,6 +40,35 @@ app.UseStaticFiles(new StaticFileOptions
 
 app.MapGet("/api/health", () => Results.Json(new { ok = true, app = "STREAM", proxy = true }));
 
+// Music: search, playlists and albums, the home screen's recommendations and "songs like this one" for the Music
+// page (wwwroot/music), which a page can't ask YouTube Music for itself. It is the desktop app's code (MusicCatalog).
+var music = STREAM.MusicCatalog.CreateClient();
+app.MapGet("/api/music/search", async (string? q) =>
+{
+    try { return Results.Json(await STREAM.MusicCatalog.SearchAsync(music, q ?? "")); }
+    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
+    { return Results.Json(new { error = "Search isn't available right now. Check the connection and try again." }); }
+});
+app.MapGet("/api/music/home", async () =>
+{
+    try { return Results.Json(new { sections = await STREAM.MusicCatalog.HomeAsync(music) }); }
+    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
+    { return Results.Json(new { error = "Recommendations aren't available right now. Search still works if you're connected." }); }
+});
+app.MapGet("/api/music/collection", async (string? id) =>
+{
+    STREAM.MusicCatalog.CollectionDetail? detail = null;
+    try { detail = await STREAM.MusicCatalog.CollectionAsync(music, id ?? ""); }
+    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException) { }
+    return detail == null ? Results.Json(new { error = "This list couldn't be opened. Check the connection and try again." }) : Results.Json(detail);
+});
+app.MapGet("/api/music/radio", async (string? id) =>
+{
+    try { return Results.Json(new { items = await STREAM.MusicCatalog.RadioAsync(music, id ?? "") }); }
+    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
+    { return Results.Json(new { items = Array.Empty<STREAM.MusicCatalog.Track>() }); }
+});
+
 app.MapGet("/api/proxy", async (HttpContext ctx, IHttpClientFactory factory, string url, int? hls) =>
 {
     if (!TryTarget(ctx, url, out var target)) { ctx.Response.StatusCode = 400; await ctx.Response.WriteAsync("Only absolute http/https addresses can be proxied."); return; }
