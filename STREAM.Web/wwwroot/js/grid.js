@@ -67,7 +67,9 @@ export class CardGrid {
   schedule() { if (!this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; this.render(); }); }
 
   metrics() {
-    const width = Math.max(1, this.el.clientWidth - 6);
+    // The list is padded so the cards at its edges have room for their outline (see .grid in app.css).
+    const style = getComputedStyle(this.el);
+    const width = Math.max(1, this.el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 2);
     // Phones: smaller cards (two channels or three posters across) and tighter gaps.
     const narrow = width < 600, gap = narrow ? 10 : 16;
     const min = this.posterMode ? (narrow ? 104 : 170) : (narrow ? 150 : 236);
