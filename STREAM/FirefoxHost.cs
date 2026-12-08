@@ -166,8 +166,10 @@ internal sealed class FirefoxHost : IDisposable
         shown = false;
         if (IsRunning && IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
     }
-    /// <summary>Keeps Firefox stacked just above STREAM after STREAM is activated, without taking focus.</summary>
-    public void Raise() { if (shown && IsRunning) Restack(); }
+    /// <summary>Keeps Firefox stacked just above STREAM after STREAM is activated (handing it the focus if that is the only way).</summary>
+    public void Raise() { if (shown && IsRunning) _ = RaiseSoonAsync(); }
+    // Activation is still settling (and a click may be in progress) when STREAM hears of it; wait a moment.
+    private async Task RaiseSoonAsync() { await Task.Delay(150); if (shown && IsRunning && IsBelowAnchor()) Restack(); }
     // Puts Firefox directly above STREAM: under whatever is above STREAM, so it never jumps over other apps.
     private void Restack()
     {
@@ -176,6 +178,12 @@ internal sealed class FirefoxHost : IDisposable
         // Above STREAM sits nothing, or only always-on-top windows (the taskbar, say): then simply go to the top.
         bool topmost = above != IntPtr.Zero && (GetWindowLongPtr(above, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
         SetWindowPos(window, above == IntPtr.Zero || topmost ? HWND_TOP : above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // Windows quietly refuses to raise another program's window above STREAM (the call "succeeds" and nothing
+        // moves); it only lets it rise by taking the focus. STREAM may hand over the focus while it has it itself,
+        // so when YouTube is on screen and still underneath, Firefox becomes the active window. Not while a mouse
+        // button is down, so dragging STREAM's title bar or a click in progress is never interrupted.
+        if (IsBelowAnchor() && GetForegroundWindow() == Anchor && Control.MouseButtons == MouseButtons.None)
+            SetForegroundWindow(window);
     }
     private bool IsBelowAnchor()
     {
@@ -314,6 +322,8 @@ internal sealed class FirefoxHost : IDisposable
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32First(IntPtr snapshot, ref PROCESSENTRY32 entry);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32Next(IntPtr snapshot, ref PROCESSENTRY32 entry);
