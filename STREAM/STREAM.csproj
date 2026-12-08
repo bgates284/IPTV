@@ -24,10 +24,12 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\stream.ico" LogicalName="Stream.AppIcon" />
-    <!-- Still Life and Headcount (3D) are web pages shared with STREAM.Web; the desktop app shows them in WebView2. The files
+    <!-- Still Life, Headcount, Rebound and Showdown (3D) are web pages shared with STREAM.Web; the desktop app shows them in WebView2. The files
          travel inside the single-file exe and are extracted with the rest of its content at start-up. -->
     <Content Include="..\STREAM.Web\wwwroot\games\still-life\**\*" Link="games\still-life\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\headcount\**\*" Link="games\headcount\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\STREAM.Web\wwwroot\games\rebound\**\*" Link="games\rebound\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\STREAM.Web\wwwroot\games\showdown\**\*" Exclude="..\STREAM.Web\wwwroot\games\showdown\_*" Link="games\showdown\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Radio visuals: the web app's visualizer page, shown in WebView2 by RadioVisualsHost. -->
     <Content Include="..\STREAM.Web\wwwroot\visuals\**\*" Link="web\visuals\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\js\visualizer.js" Link="web\js\visualizer.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

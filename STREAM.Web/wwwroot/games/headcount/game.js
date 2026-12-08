@@ -1185,7 +1185,7 @@ function showBanner(title, line, danger, time) {
 const keys = { left: false, right: false };
 let pointerX = null;
 function showCard(title, line, hint, button) {
-  const home = title === "HEADCOUNT"; $("logo").hidden = !home; $("card-title").hidden = home;
+  const home = title === "HEADCOUNT"; $("logo").toggleAttribute("hidden", !home); $("card-title").hidden = home;
   $("card-title").textContent = title; $("card-line").textContent = line; $("card-hint").textContent = hint;
   $("card-button").textContent = button; $("card").hidden = false;
   $("card-keys").hidden = S.phase === "paused" || S.phase === "over";

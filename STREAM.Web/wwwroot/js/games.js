@@ -1,5 +1,5 @@
 // Built-in games, ported from Games.cs: a shared loop (fixed logical play area scaled to fit, Space to start,
-// P to pause, automatic pause when hidden or unfocused) and nine games. Best scores persist locally.
+// P to pause, automatic pause when hidden or unfocused) and eleven games. Best scores persist locally.
 import { colors } from "./theme.js";
 import { load, save } from "./store.js";
 
@@ -707,6 +707,94 @@ const Headcount = {
 };
 
 
+// REBOUND — neon dodgeball against the Vanguard with Mixamo characters. The game is a page of its own in 3D
+// (games/rebound, also used by the desktop app); this draws its menu tile: the court from behind your baseline.
+const Rebound = {
+  preview(g, r) {
+    g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip();
+    const A = accent(), P = [255, 77, 141], cx = r.x + r.w / 2, bottom = r.y + r.h;
+    const bg = g.createLinearGradient(0, r.y, 0, bottom); bg.addColorStop(0, "rgb(12,8,26)"); bg.addColorStop(1, "rgb(6,5,14)");
+    g.fillStyle = bg; g.fillRect(r.x, r.y, r.w, r.h);
+    // Crowd dots in the stands behind the far end.
+    const rnd = seeded(11);
+    for (let row = 0; row < 4; row++) for (let x = r.x + 4; x < r.x + r.w - 4; x += 7) {
+      if (rnd() < 0.2) continue;
+      g.fillStyle = rnd() < 0.35 ? rgba(rnd() < 0.5 ? A : P, 150) : "rgba(90,90,120,0.55)";
+      dot(g, x + rnd() * 3, r.y + r.h * 0.06 + row * r.h * 0.05, 2);
+    }
+    // The court in perspective: far half pink, near half your colour, a glowing centre line.
+    const farY = r.y + r.h * 0.3, midY = r.y + r.h * 0.5, nearY = bottom - r.h * 0.04;
+    const farW = r.w * 0.26, midW = r.w * 0.34, nearW = r.w * 0.48;
+    const quad = (y0, w0, y1, w1, fill) => { g.fillStyle = fill; g.beginPath(); g.moveTo(cx - w0, y0); g.lineTo(cx + w0, y0); g.lineTo(cx + w1, y1); g.lineTo(cx - w1, y1); g.fill(); };
+    quad(farY, farW, midY, midW, rgba(P, 46)); quad(midY, midW, nearY, nearW, rgba(A, 46));
+    g.lineWidth = 2; g.strokeStyle = rgba(P, 220); g.beginPath(); g.moveTo(cx - midW, midY); g.lineTo(cx - farW, farY); g.lineTo(cx + farW, farY); g.lineTo(cx + midW, midY); g.stroke();
+    g.strokeStyle = rgba(A, 230); g.beginPath(); g.moveTo(cx - midW, midY); g.lineTo(cx - nearW, nearY); g.lineTo(cx + nearW, nearY); g.lineTo(cx + midW, midY); g.stroke();
+    g.strokeStyle = "rgba(230,225,255,0.95)"; g.lineWidth = 2.5; g.beginPath(); g.moveTo(cx - midW, midY); g.lineTo(cx + midW, midY); g.stroke();
+    // Players: three of theirs far away, three of yours near, with rings.
+    const player = (x, y, s, c) => { g.strokeStyle = rgba(c, 220); g.lineWidth = 1.5; g.beginPath(); g.ellipse(x, y, s * 1.3, s * 0.45, 0, 0, 7); g.stroke(); g.fillStyle = rgba(c, 235); g.fillRect(x - s * 0.35, y - s * 2.1, s * 0.7, s * 1.9); dot(g, x, y - s * 2.5, s * 0.45); };
+    for (const k of [-1, 0, 1]) player(cx + k * farW * 0.6, farY + r.h * 0.07, r.h * 0.035, P);
+    for (const k of [-1, 0, 1]) player(cx + k * nearW * 0.55, nearY - r.h * 0.12, r.h * 0.06, A);
+    // A ball in flight with its arc, from your side toward theirs.
+    const x0 = cx + nearW * 0.55, y0 = nearY - r.h * 0.26, x1 = cx - farW * 0.15, y1 = farY + r.h * 0.02;
+    g.setLineDash([4, 4]); g.strokeStyle = "rgba(255,193,77,0.8)"; g.lineWidth = 2; g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo((x0 + x1) / 2, r.y + r.h * 0.12, x1, y1); g.stroke(); g.setLineDash([]);
+    const bx = (x0 + x1) / 2 + r.w * 0.04, by = r.y + r.h * 0.2, br = r.h * 0.05;
+    const ball = g.createRadialGradient(bx - br * 0.3, by - br * 0.3, 1, bx, by, br); ball.addColorStop(0, "#fff"); ball.addColorStop(0.6, "#ffd27a"); ball.addColorStop(1, "#ff7a3d");
+    g.fillStyle = ball; dot(g, bx, by, br);
+    g.restore();
+  },
+};
+
+const Showdown = {
+  preview(g, r) {
+    g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip();
+    const A = accent(), P = [255, 77, 141], cx = r.x + r.w / 2, bottom = r.y + r.h, floorY = r.y + r.h * 0.62;
+    const sky = g.createLinearGradient(0, r.y, 0, floorY); sky.addColorStop(0, "rgb(8,6,22)"); sky.addColorStop(1, "rgb(52,20,58)");
+    g.fillStyle = sky; g.fillRect(r.x, r.y, r.w, r.h);
+    // Stars and a soft moon.
+    const rnd = seeded(5);
+    g.fillStyle = "rgba(200,200,255,0.55)"; for (let i = 0; i < 26; i++) dot(g, r.x + rnd() * r.w, r.y + rnd() * r.h * 0.4, 0.8);
+    const mx = r.x + r.w * 0.22, my = r.y + r.h * 0.2, mr = r.h * 0.09;
+    const halo = g.createRadialGradient(mx, my, 0, mx, my, mr * 3); halo.addColorStop(0, "rgba(181,154,255,0.25)"); halo.addColorStop(1, "rgba(181,154,255,0)");
+    g.fillStyle = halo; dot(g, mx, my, mr * 3); g.fillStyle = "rgb(214,200,182)"; dot(g, mx, my, mr);
+    // The temple: pillars, a beam and a two-tier roof with a neon eave.
+    const tw = r.w * 0.62, tl = cx - tw / 2, roofY = r.y + r.h * 0.3;
+    g.fillStyle = "rgb(20,15,32)";
+    g.beginPath(); g.moveTo(cx - tw * 0.28, r.y + r.h * 0.16); g.lineTo(cx + tw * 0.28, r.y + r.h * 0.16); g.lineTo(cx + tw * 0.38, roofY - r.h * 0.07); g.lineTo(cx - tw * 0.38, roofY - r.h * 0.07); g.fill();
+    g.beginPath(); g.moveTo(cx - tw * 0.4, roofY - r.h * 0.07); g.lineTo(cx + tw * 0.4, roofY - r.h * 0.07); g.lineTo(cx + tw * 0.56, roofY); g.lineTo(cx - tw * 0.56, roofY); g.fill();
+    g.strokeStyle = rgba(A, 220); g.lineWidth = 1.5; g.beginPath(); g.moveTo(cx - tw * 0.56, roofY); g.lineTo(cx + tw * 0.56, roofY); g.stroke();
+    g.fillStyle = "rgb(92,26,34)";
+    for (let i = 0; i < 6; i++) g.fillRect(tl + (i + 0.5) * tw / 6 - 2, roofY + 2, 4, floorY - roofY - 2);
+    g.fillStyle = "rgb(255,120,40)"; for (let i = 0; i < 5; i++) dot(g, tl + (i + 1) * tw / 6, roofY + r.h * 0.07, r.h * 0.018);
+    // The floor and its rune circle.
+    g.fillStyle = "rgb(34,30,46)"; g.fillRect(r.x, floorY, r.w, bottom - floorY);
+    g.strokeStyle = rgba(A, 110); g.lineWidth = 1.5; g.beginPath(); g.ellipse(cx, floorY + (bottom - floorY) * 0.55, r.w * 0.4, (bottom - floorY) * 0.38, 0, 0, 7); g.stroke();
+    // Two fighters: yours throwing a punch, theirs in guard; an impact star between them.
+    const s = r.h * 0.17, base = bottom - r.h * 0.08;
+    const fighter = (x, dir, c, punch) => {
+      g.strokeStyle = rgba(c, 240); g.fillStyle = rgba(c, 240); g.lineCap = "round";
+      const hipX = x, hipY = base - s * 1.0, shX = x + dir * s * 0.14, shY = base - s * 1.75;
+      g.lineWidth = s * 0.24; g.beginPath(); g.moveTo(x - dir * s * 0.5, base); g.lineTo(hipX, hipY); g.lineTo(x + dir * s * 0.55, base); g.stroke();
+      g.lineWidth = s * 0.36; g.beginPath(); g.moveTo(hipX, hipY); g.lineTo(shX, shY); g.stroke();
+      dot(g, shX + dir * s * 0.08, shY - s * 0.36, s * 0.2);
+      g.lineWidth = s * 0.16; g.beginPath(); g.moveTo(shX, shY); g.lineTo(shX + dir * s * (punch ? 0.85 : 0.35), shY + (punch ? 0 : s * 0.15)); if (!punch) g.lineTo(shX + dir * s * 0.4, shY - s * 0.2); g.stroke();
+      g.beginPath(); g.moveTo(shX, shY); g.lineTo(shX + dir * s * 0.25, shY + s * 0.25); g.lineTo(shX + dir * s * 0.32, shY - s * 0.12); g.stroke();
+      const glow = g.createRadialGradient(x, base, 0, x, base, s * 0.8); glow.addColorStop(0, rgba(c, 90)); glow.addColorStop(1, rgba(c, 0));
+      g.fillStyle = glow; g.fillRect(x - s, base - s * 0.3, s * 2, s * 0.6);
+    };
+    fighter(cx - s * 0.75, 1, A, true); fighter(cx + s * 0.9, -1, P, false);
+    const ix = cx + s * 0.28, iy = base - s * 1.75;
+    g.fillStyle = "rgba(255,236,190,0.95)"; g.beginPath();
+    for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2, rr = i % 2 ? s * 0.12 : s * 0.38; g.lineTo(ix + Math.cos(a) * rr, iy + Math.sin(a) * rr); }
+    g.fill();
+    // Health bars.
+    const bw = r.w * 0.36, by = r.y + r.h * 0.05, bh = Math.max(4, r.h * 0.04);
+    g.fillStyle = "rgba(10,8,22,0.8)"; g.fillRect(r.x + r.w * 0.06, by, bw, bh); g.fillRect(r.x + r.w * 0.94 - bw, by, bw, bh);
+    g.fillStyle = "rgb(70,210,110)"; g.fillRect(r.x + r.w * 0.06, by, bw * 0.75, bh);
+    g.fillStyle = "rgb(226,61,94)"; g.fillRect(r.x + r.w * 0.94 - bw * 0.3, by, bw * 0.3, bh);
+    g.restore();
+  },
+};
+
 export const GAMES = [
   { title: "Rally", tagline: "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", help: "↑ ↓  move   ·   P  pause   ·   Esc  back", touch: [["▲", "ArrowUp"], ["▼", "ArrowDown"]], create: () => new Rally(), preview: Rally.preview },
   { title: "Stackfall", tagline: "Rotate and drop falling blocks to clear full rows. It gets faster every level.", help: "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back", touch: [["◀", "ArrowLeft"], ["⟳", "ArrowUp"], ["▼", "ArrowDown"], ["▶", "ArrowRight"], ["Drop", " "]], create: () => new Stackfall(), preview: Stackfall.preview },
@@ -715,9 +803,11 @@ export const GAMES = [
   { title: "Shatter", tagline: "Break every brick with the ball. Tough bricks take two hits; catch falling power-ups.", help: "← →  or mouse  move   ·   Space  launch   ·   P  pause   ·   Esc  back", touch: [["◀", "ArrowLeft"], ["Launch", " "], ["▶", "ArrowRight"]], create: () => new Shatter(), preview: Shatter.preview },
   { title: "Drift", tagline: "Fly through a field of rocks and blast them apart. Big rocks split into faster small ones.", help: "← →  turn   ·   ↑  thrust   ·   Space  fire   ·   P  pause   ·   Esc  back", touch: [["⟲", "ArrowLeft"], ["⟳", "ArrowRight"], ["Thrust", "ArrowUp"], ["Fire", " "]], create: () => new Drift(), preview: Drift.preview },
   { title: "Nightline", tagline: "Run the rooftops of a city at night. Jump the gaps, double-jump in the air, dodge vents, grab signals.", help: "Space or ↑  jump (twice to double-jump)   ·   P  pause   ·   Esc  back", touch: [["Jump", " "]], tap: " ", create: () => new Nightline(), preview: Nightline.preview },
-  // Still Life and Headcount are pages of their own (3D), shown in a frame instead of on the shared canvas.
+  // Still Life, Headcount, Rebound and Showdown are pages of their own (3D), shown in a frame instead of on the shared canvas.
   { title: "Still Life", tagline: "Time moves only when you move. Freeze, read the bullets in the air, then clear each room. Throw an empty gun to stun.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  shoot   ·   Right-click or Q  throw   ·   E  swap gun   ·   V  view: overhead, first or third person (the mouse looks around)   ·   P  pause   ·   Esc  back", page: "games/still-life/index.html", preview: StillLife.preview },
-  { title: "Headcount", tagline: "Lead a squad down a rainy neon road. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", help: "← →  or mouse  steer (drag on a touch screen)   ·   P  pause   ·   Esc  back", page: "games/headcount/index.html", preview: Headcount.preview },
+  { title: "Headcount", tagline: "Lead a squad down a neon city road at night. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", help: "← →  or mouse  steer (drag on a touch screen)   ·   P  pause   ·   Esc  back", page: "games/headcount/index.html", preview: Headcount.preview },
+  { title: "Rebound", tagline: "Neon dodgeball against the Vanguard. Hit them to knock them out, catch their throws to bring a teammate back, block with a ball and charge up a power shot. Win two rounds to take each match.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  throw (hold to power up)   ·   Space or right-click  catch or block   ·   Shift  dodge   ·   P  pause   ·   Esc  back", page: "games/rebound/index.html", preview: Rebound.preview },
+  { title: "Showdown", tagline: "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", help: "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block   ·   P  pause   ·   Esc  back", page: "games/showdown/index.html", preview: Showdown.preview },
 ];
 
 /** Runs one game on a canvas: ~60 fps, scaled to fit, paused when hidden or unfocused. */

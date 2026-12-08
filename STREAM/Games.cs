@@ -1111,3 +1111,129 @@ internal sealed class GamesMenu : Control
         Invalidate();
     }
 }
+
+// REBOUND — neon dodgeball against the Vanguard with Mixamo characters. The game is a web page in 3D
+// (games/rebound, shared with STREAM.Web) shown in WebGameHost; this draws its menu tile: the court from behind your baseline.
+internal static class ReboundTile
+{
+    public static void Preview(Graphics g, RectangleF r)
+    {
+        var state = g.Save(); g.SmoothingMode = SmoothingMode.AntiAlias; g.SetClip(r);
+        Color a = Theme.Accent, p = Color.FromArgb(255, 77, 141);
+        using (var bg = new LinearGradientBrush(r, Color.FromArgb(12, 8, 26), Color.FromArgb(6, 5, 14), LinearGradientMode.Vertical)) g.FillRectangle(bg, r);
+        // Crowd dots in the stands behind the far end.
+        var rnd = new Random(11);
+        for (int row = 0; row < 4; row++)
+            for (float x = r.X + 4; x < r.Right - 4; x += 7)
+            {
+                if (rnd.NextDouble() < 0.2) continue;
+                var c = rnd.NextDouble() < 0.35 ? Color.FromArgb(150, rnd.NextDouble() < 0.5 ? a : p) : Color.FromArgb(140, 90, 90, 120);
+                using var b = new SolidBrush(c);
+                g.FillEllipse(b, x + (float)rnd.NextDouble() * 3 - 2, r.Y + r.Height * 0.06f + row * r.Height * 0.05f - 2, 4, 4);
+            }
+        // The court in perspective: far half pink, near half your colour, a glowing centre line.
+        float cx = r.X + r.Width / 2, farY = r.Y + r.Height * 0.3f, midY = r.Y + r.Height * 0.5f, nearY = r.Bottom - r.Height * 0.04f;
+        float farW = r.Width * 0.26f, midW = r.Width * 0.34f, nearW = r.Width * 0.48f;
+        PointF[] Quad(float y0, float w0, float y1, float w1) => new[] { new PointF(cx - w0, y0), new PointF(cx + w0, y0), new PointF(cx + w1, y1), new PointF(cx - w1, y1) };
+        using (var far = new SolidBrush(Color.FromArgb(46, p))) g.FillPolygon(far, Quad(farY, farW, midY, midW));
+        using (var near = new SolidBrush(Color.FromArgb(46, a))) g.FillPolygon(near, Quad(midY, midW, nearY, nearW));
+        using (var pen = new Pen(Color.FromArgb(220, p), 2f)) g.DrawLines(pen, new[] { new PointF(cx - midW, midY), new PointF(cx - farW, farY), new PointF(cx + farW, farY), new PointF(cx + midW, midY) });
+        using (var pen = new Pen(Color.FromArgb(230, a), 2f)) g.DrawLines(pen, new[] { new PointF(cx - midW, midY), new PointF(cx - nearW, nearY), new PointF(cx + nearW, nearY), new PointF(cx + midW, midY) });
+        using (var pen = new Pen(Color.FromArgb(242, 230, 225, 255), 2.5f)) g.DrawLine(pen, cx - midW, midY, cx + midW, midY);
+        // Players: three of theirs far away, three of yours near, with rings.
+        void Player(float x, float y, float s, Color c)
+        {
+            using var ring = new Pen(Color.FromArgb(220, c), 1.5f); g.DrawEllipse(ring, x - s * 1.3f, y - s * 0.45f, s * 2.6f, s * 0.9f);
+            using var body = new SolidBrush(Color.FromArgb(235, c));
+            g.FillRectangle(body, x - s * 0.35f, y - s * 2.1f, s * 0.7f, s * 1.9f);
+            g.FillEllipse(body, x - s * 0.45f, y - s * 2.95f, s * 0.9f, s * 0.9f);
+        }
+        foreach (int k in new[] { -1, 0, 1 }) Player(cx + k * farW * 0.6f, farY + r.Height * 0.07f, r.Height * 0.035f, p);
+        foreach (int k in new[] { -1, 0, 1 }) Player(cx + k * nearW * 0.55f, nearY - r.Height * 0.12f, r.Height * 0.06f, a);
+        // A ball in flight with its arc, from your side toward theirs.
+        float x0 = cx + nearW * 0.55f, y0 = nearY - r.Height * 0.26f, x1 = cx - farW * 0.15f, y1 = farY + r.Height * 0.02f;
+        using (var arc = new Pen(Color.FromArgb(204, 255, 193, 77), 2f) { DashPattern = new[] { 2f, 2f } })
+        {
+            var ctrl = new PointF((x0 + x1) / 2, r.Y + r.Height * 0.12f);
+            g.DrawBezier(arc, new PointF(x0, y0), new PointF(x0 + (ctrl.X - x0) * 2 / 3, y0 + (ctrl.Y - y0) * 2 / 3), new PointF(x1 + (ctrl.X - x1) * 2 / 3, y1 + (ctrl.Y - y1) * 2 / 3), new PointF(x1, y1));
+        }
+        float bx = (x0 + x1) / 2 + r.Width * 0.04f, by = r.Y + r.Height * 0.2f, br = Math.Max(3f, r.Height * 0.05f);
+        using (var path = new GraphicsPath())
+        {
+            path.AddEllipse(bx - br, by - br, br * 2, br * 2);
+            using var ball = new PathGradientBrush(path) { CenterPoint = new PointF(bx - br * 0.3f, by - br * 0.3f), CenterColor = Color.White, SurroundColors = new[] { Color.FromArgb(255, 122, 61) } };
+            g.FillPath(ball, path);
+        }
+        g.Restore(state);
+    }
+}
+
+internal static class ShowdownTile
+{
+    public static void Preview(Graphics g, RectangleF r)
+    {
+        var state = g.Save(); g.SmoothingMode = SmoothingMode.AntiAlias; g.SetClip(r);
+        Color a = Theme.Accent, p = Color.FromArgb(255, 77, 141);
+        float cx = r.X + r.Width / 2, bottom = r.Bottom, floorY = r.Y + r.Height * 0.62f;
+        using (var sky = new LinearGradientBrush(new RectangleF(r.X, r.Y - 1, r.Width, floorY - r.Y + 2), Color.FromArgb(8, 6, 22), Color.FromArgb(52, 20, 58), LinearGradientMode.Vertical)) g.FillRectangle(sky, r.X, r.Y, r.Width, floorY - r.Y);
+        // Stars and a soft moon.
+        var rnd = new Random(5);
+        using (var star = new SolidBrush(Color.FromArgb(140, 200, 200, 255)))
+            for (int i = 0; i < 26; i++) g.FillEllipse(star, r.X + (float)rnd.NextDouble() * r.Width, r.Y + (float)rnd.NextDouble() * r.Height * 0.4f, 1.6f, 1.6f);
+        float mx = r.X + r.Width * 0.22f, my = r.Y + r.Height * 0.2f, mr = r.Height * 0.09f;
+        using (var halo = new GraphicsPath())
+        {
+            halo.AddEllipse(mx - mr * 3, my - mr * 3, mr * 6, mr * 6);
+            using var hb = new PathGradientBrush(halo) { CenterColor = Color.FromArgb(64, 181, 154, 255), SurroundColors = new[] { Color.FromArgb(0, 181, 154, 255) } };
+            g.FillPath(hb, halo);
+        }
+        using (var moon = new SolidBrush(Color.FromArgb(214, 200, 182))) g.FillEllipse(moon, mx - mr, my - mr, mr * 2, mr * 2);
+        // The temple: pillars, a two-tier roof with a neon eave, and lanterns.
+        float tw = r.Width * 0.62f, tl = cx - tw / 2, roofY = r.Y + r.Height * 0.3f;
+        using (var roof = new SolidBrush(Color.FromArgb(20, 15, 32)))
+        {
+            g.FillPolygon(roof, new[] { new PointF(cx - tw * 0.28f, r.Y + r.Height * 0.16f), new PointF(cx + tw * 0.28f, r.Y + r.Height * 0.16f), new PointF(cx + tw * 0.38f, roofY - r.Height * 0.07f), new PointF(cx - tw * 0.38f, roofY - r.Height * 0.07f) });
+            g.FillPolygon(roof, new[] { new PointF(cx - tw * 0.4f, roofY - r.Height * 0.07f), new PointF(cx + tw * 0.4f, roofY - r.Height * 0.07f), new PointF(cx + tw * 0.56f, roofY), new PointF(cx - tw * 0.56f, roofY) });
+        }
+        using (var eave = new Pen(Color.FromArgb(220, a), 1.5f)) g.DrawLine(eave, cx - tw * 0.56f, roofY, cx + tw * 0.56f, roofY);
+        using (var pillar = new SolidBrush(Color.FromArgb(92, 26, 34)))
+            for (int i = 0; i < 6; i++) g.FillRectangle(pillar, tl + (i + 0.5f) * tw / 6 - 2, roofY + 2, 4, floorY - roofY - 2);
+        using (var lantern = new SolidBrush(Color.FromArgb(255, 120, 40)))
+            for (int i = 0; i < 5; i++) { float lr = Math.Max(1.5f, r.Height * 0.018f); g.FillEllipse(lantern, tl + (i + 1) * tw / 6 - lr, roofY + r.Height * 0.07f - lr, lr * 2, lr * 2); }
+        // The floor and its rune circle.
+        using (var floor = new SolidBrush(Color.FromArgb(34, 30, 46))) g.FillRectangle(floor, r.X, floorY, r.Width, bottom - floorY);
+        float fh = bottom - floorY;
+        using (var rune = new Pen(Color.FromArgb(110, a), 1.5f)) g.DrawEllipse(rune, cx - r.Width * 0.4f, floorY + fh * 0.55f - fh * 0.38f, r.Width * 0.8f, fh * 0.76f);
+        // Two fighters: yours throwing a punch, theirs in guard; an impact star between them.
+        float s = r.Height * 0.17f, baseY = bottom - r.Height * 0.08f;
+        void Fighter(float x, int dir, Color c, bool punch)
+        {
+            float hipY = baseY - s * 1.0f, shX = x + dir * s * 0.14f, shY = baseY - s * 1.75f;
+            using (var glow = new GraphicsPath())
+            {
+                glow.AddEllipse(x - s, baseY - s * 0.3f, s * 2, s * 0.6f);
+                using var gb = new PathGradientBrush(glow) { CenterColor = Color.FromArgb(90, c), SurroundColors = new[] { Color.FromArgb(0, c) } };
+                g.FillPath(gb, glow);
+            }
+            Pen P(float w) => new(Color.FromArgb(240, c), w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            using (var legs = P(s * 0.24f)) g.DrawLines(legs, new[] { new PointF(x - dir * s * 0.5f, baseY), new PointF(x, hipY), new PointF(x + dir * s * 0.55f, baseY) });
+            using (var torso = P(s * 0.36f)) g.DrawLine(torso, x, hipY, shX, shY);
+            using (var head = new SolidBrush(Color.FromArgb(240, c))) g.FillEllipse(head, shX + dir * s * 0.08f - s * 0.2f, shY - s * 0.36f - s * 0.2f, s * 0.4f, s * 0.4f);
+            using var arm = P(s * 0.16f);
+            if (punch) g.DrawLine(arm, shX, shY, shX + dir * s * 0.85f, shY);
+            else g.DrawLines(arm, new[] { new PointF(shX, shY), new PointF(shX + dir * s * 0.35f, shY + s * 0.15f), new PointF(shX + dir * s * 0.4f, shY - s * 0.2f) });
+            g.DrawLines(arm, new[] { new PointF(shX, shY), new PointF(shX + dir * s * 0.25f, shY + s * 0.25f), new PointF(shX + dir * s * 0.32f, shY - s * 0.12f) });
+        }
+        Fighter(cx - s * 0.75f, 1, a, true); Fighter(cx + s * 0.9f, -1, p, false);
+        float ix = cx + s * 0.28f, iy = baseY - s * 1.75f;
+        var starPts = new PointF[16];
+        for (int i = 0; i < 16; i++) { double ang = i / 16.0 * Math.PI * 2; float rr = i % 2 == 1 ? s * 0.12f : s * 0.38f; starPts[i] = new PointF(ix + (float)Math.Cos(ang) * rr, iy + (float)Math.Sin(ang) * rr); }
+        using (var star = new SolidBrush(Color.FromArgb(242, 255, 236, 190))) g.FillPolygon(star, starPts);
+        // Health bars.
+        float bw = r.Width * 0.36f, by = r.Y + r.Height * 0.05f, bh = Math.Max(4f, r.Height * 0.04f);
+        using (var track = new SolidBrush(Color.FromArgb(204, 10, 8, 22))) { g.FillRectangle(track, r.X + r.Width * 0.06f, by, bw, bh); g.FillRectangle(track, r.X + r.Width * 0.94f - bw, by, bw, bh); }
+        using (var mine = new SolidBrush(Color.FromArgb(70, 210, 110))) g.FillRectangle(mine, r.X + r.Width * 0.06f, by, bw * 0.75f, bh);
+        using (var theirs = new SolidBrush(Color.FromArgb(226, 61, 94))) g.FillRectangle(theirs, r.X + r.Width * 0.94f - bw * 0.3f, by, bw * 0.3f, bh);
+        g.Restore(state);
+    }
+}

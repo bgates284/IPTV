@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rebound</title>
+<!-- Rebound: neon dodgeball with Mixamo characters. Its own page, shared by the web app (in an iframe) and the desktop
+     app (in WebView2), like Still Life, whose copy of three.js and character models it uses.
+     Query: accent=RRGGBB (theme colour), best=N (best score kept by the host). -->
+<script type="importmap">
+{ "imports": { "three": "../still-life/vendor/three/three.module.min.js", "three/addons/": "../still-life/vendor/three/addons/" } }
+</script>
+<style>
+  :root { --accent: #00f2fe; --ink: #fff; --muted: #a3a9c4; --pink: #ff4d8d; --gold: #ffcf4d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #07050f; color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; cursor: crosshair; }
+  .layer { position: absolute; inset: 0; pointer-events: none; }
+  #vignette { background: radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.5) 100%); }
+  #hurt { background: radial-gradient(ellipse at center, transparent 45%, rgba(255, 60, 100, 0.4) 100%); opacity: 0; }
+  #hud { position: absolute; inset: 14px 20px auto; display: grid; grid-template-columns: 1fr auto 1fr; align-items: start; pointer-events: none; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.7); }
+  #score { font-size: 30px; font-weight: 800; letter-spacing: 0.5px; }
+  #match { color: var(--muted); font-size: 14px; }
+  #teams { display: flex; align-items: center; gap: 14px; padding: 6px 16px; border-radius: 14px; background: rgba(10, 8, 24, 0.55); border: 1px solid rgba(255, 255, 255, 0.08); }
+  .team { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 96px; }
+  .team b { font-size: 12px; letter-spacing: 3px; }
+  .team.me b { color: var(--accent); }
+  .team.foe b { color: var(--pink); }
+  .alive { display: flex; gap: 5px; }
+  .alive i { width: 11px; height: 11px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+  .alive i.off { background: transparent; box-shadow: none; border: 1.5px solid currentColor; opacity: 0.45; }
+  .team.me .alive { color: var(--accent); }
+  .team.foe .alive { color: var(--pink); }
+  .pips { font-size: 12px; color: var(--muted); letter-spacing: 2px; }
+  #vs { font-weight: 900; color: var(--muted); font-size: 13px; letter-spacing: 2px; }
+  #right { justify-self: end; text-align: right; }
+  #power { width: 190px; margin-left: auto; }
+  #power span { display: block; font-size: 12px; letter-spacing: 2px; color: var(--muted); font-weight: 700; }
+  #power div { height: 9px; margin-top: 4px; border-radius: 5px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+  #power i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--gold)); box-shadow: 0 0 12px var(--gold); transition: width 0.25s; }
+  #power.ready span { color: var(--gold); }
+  #sound { margin-top: 6px; color: var(--muted); font-size: 12px; }
+  .pop { position: absolute; transform: translate(-50%, -50%); font-weight: 900; white-space: nowrap; text-shadow: 0 0 12px currentColor, 0 2px 4px #000; }
+  #banner { position: absolute; left: 0; right: 0; top: calc(50% - 70px); padding: 18px 0; background: linear-gradient(90deg, transparent, rgba(8, 6, 18, 0.72) 20%, rgba(8, 6, 18, 0.72) 80%, transparent); text-align: center; pointer-events: none; }
+  #banner b { display: block; font-size: 42px; letter-spacing: 2px; text-shadow: 0 0 20px var(--accent); }
+  #banner span { color: var(--muted); font-size: 15px; }
+  #banner.danger b { color: #ff5a86; text-shadow: 0 0 22px #ff2d6f; }
+  #banner.gold b { color: var(--gold); text-shadow: 0 0 22px #ff9a2d; }
+  #card { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; background: radial-gradient(ellipse at center, rgba(8, 6, 18, 0.5), rgba(8, 6, 18, 0.84)); padding: 20px; }
+  #logo { width: min(520px, 80vw); height: auto; margin: 0 auto 4px; overflow: visible; }
+  #logo .accent-stop { stop-color: var(--accent); }
+  #logo .ball { animation: bounce 1.6s cubic-bezier(0.3, 0, 0.7, 1) infinite; transform-origin: 96px 92px; }
+  @keyframes bounce { 0%, 100% { transform: translateY(-14px); } 50% { transform: translateY(6px) scale(1.04, 0.96); } }
+  #card h1 { margin: 0 0 6px; font-size: 52px; line-height: 1.05; letter-spacing: 2px; font-weight: 900; text-shadow: 0 0 28px var(--accent); }
+  #card p { margin: 0 0 8px; color: #dfe3f2; font-size: 17px; max-width: 760px; }
+  #card .hint { color: var(--muted); font-size: 14px; }
+  #card .keys { margin: 14px auto 0; display: grid; grid-template-columns: max-content max-content; gap: 4px 14px; text-align: left; color: var(--muted); font-size: 13px; }
+  #card .keys b { color: #dfe3f2; font-weight: 600; }
+  #card button { margin: 18px auto 0; font: 700 17px "Segoe UI", system-ui, sans-serif; color: #0b0d16; background: var(--accent); border: 0; border-radius: 12px; min-height: 46px; padding: 0 30px; cursor: pointer; box-shadow: 0 0 24px var(--accent); }
+  #card button:disabled { opacity: 0.5; cursor: default; }
+  #card button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #card.new-best p { color: var(--accent); }
+  @media (max-height: 820px) { #logo { width: min(380px, 62vw); } #card .keys { font-size: 12px; gap: 1px 12px; margin-top: 8px; } #card p { font-size: 15px; } #card button { margin-top: 10px; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="Rebound"></canvas>
+<div class="layer" id="vignette"></div>
+<div class="layer" id="hurt"></div>
+<div class="layer" id="marks"></div>
+<div id="hud" hidden>
+  <div><div id="score">0</div><div id="match">Match 1 · Round 1</div></div>
+  <div id="teams">
+    <div class="team me"><b>YOU</b><div class="alive" id="alive-me"></div><div class="pips" id="pips-me">○○</div></div>
+    <div id="vs">VS</div>
+    <div class="team foe"><b>VANGUARD</b><div class="alive" id="alive-foe"></div><div class="pips" id="pips-foe">○○</div></div>
+  </div>
+  <div id="right"><div id="power"><span id="power-label">POWER</span><div><i></i></div></div><div id="sound">Sound on · M</div></div>
+</div>
+<div id="banner" hidden><b id="banner-title">Round 1</b><span id="banner-line"></span></div>
+<div id="card">
+  <svg id="logo" viewBox="0 0 640 230" role="img" aria-label="Rebound">
+    <defs>
+      <linearGradient id="chrome" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#ffffff"/><stop offset="0.48" stop-color="#d9def2"/><stop offset="0.52" stop-color="#7e86aa"/><stop offset="1" stop-color="#e9ecfa"/>
+      </linearGradient>
+      <linearGradient id="neon" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" class="accent-stop"/><stop offset="1" stop-color="#ff4d8d"/>
+      </linearGradient>
+      <radialGradient id="ballfill" cx="0.35" cy="0.3" r="0.8">
+        <stop offset="0" stop-color="#ffffff"/><stop offset="0.6" stop-color="#ffd27a"/><stop offset="1" stop-color="#ff7a3d"/>
+      </radialGradient>
+      <filter id="glow" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    </defs>
+    <!-- A ball on its way in, with speed lines, bouncing gently. -->
+    <g stroke="url(#neon)" stroke-width="5" stroke-linecap="round" filter="url(#glow)" opacity="0.85">
+      <line x1="18" y1="78" x2="52" y2="78"/><line x1="8" y1="96" x2="48" y2="96"/><line x1="22" y1="114" x2="54" y2="114"/>
+    </g>
+    <g class="ball" filter="url(#glow)">
+      <circle cx="96" cy="96" r="34" fill="url(#ballfill)"/>
+      <path d="M62 96 Q96 70 130 96 M62 96 Q96 122 130 96 M96 62 Q78 96 96 130" stroke="#7a2a12" stroke-width="3" fill="none" opacity="0.55"/>
+    </g>
+    <g transform="translate(372 124) skewX(-10)" font-family="Segoe UI, system-ui, sans-serif" font-weight="900" text-anchor="middle">
+      <text y="0" font-size="82" fill="none" stroke="url(#neon)" stroke-width="10" filter="url(#glow)" letter-spacing="2">REBOUND</text>
+      <text y="0" font-size="82" fill="url(#chrome)" letter-spacing="2">REBOUND</text>
+    </g>
+    <g font-family="Segoe UI, system-ui, sans-serif" font-weight="800" font-size="16" text-anchor="middle">
+      <rect x="170" y="168" width="74" height="30" rx="6" fill="rgba(70,170,255,0.22)" stroke="#46aaff" stroke-width="2"/><text x="207" y="189" fill="#fff">3 ON 3</text>
+      <text x="380" y="189" fill="#a3a9c4" letter-spacing="6">NEON DODGEBALL</text>
+      <rect x="520" y="168" width="74" height="30" rx="6" fill="rgba(255,60,110,0.22)" stroke="#ff3c6e" stroke-width="2"/><text x="557" y="189" fill="#fff">CATCH!</text>
+    </g>
+  </svg>
+  <h1 id="card-title" hidden>REBOUND</h1>
+  <p id="card-line">Knock out the Vanguard. Hit a player to send them off; catch a throw and the thrower is out and a teammate comes back in. Win two rounds to take the match.</p>
+  <div class="hint" id="card-hint">Loading the players…</div>
+  <div class="keys" id="card-keys">
+    <b>WASD or arrows</b><span>Move (your half of the court)</span>
+    <b>Mouse</b><span>Aim; the target ring locks on to the nearest opponent</span>
+    <b>Click</b><span>Hold to wind up, let go to throw. With empty hands, a click catches</span>
+    <b>Space or right-click</b><span>Catch: time it as the ball arrives. Holding a ball, the same key blocks with it</span>
+    <b>Shift</b><span>Dodge in the way you are moving</span>
+    <b>Power shot</b><span>Hits and catches fill the meter; when it's ready, a full wind-up throw can't be caught</span>
+    <b>M</b><span>Sound on or off</span>
+    <b>P</b><span>Pause</span>
+    <b>Esc</b><span>Back to Games</span>
+  </div>
+  <button id="card-button" type="button" disabled>Play</button>
+</div>
+<script type="module" src="game.js"></script>
+</body>
+</html>

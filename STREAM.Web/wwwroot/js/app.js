@@ -572,7 +572,7 @@ $("games-menu").addEventListener("keydown", (e) => {
   else return;
   e.preventDefault();
 });
-// A game with a page of its own (Still Life and Headcount, in 3D) runs in a frame; it reports scores and asks to go back by message.
+// A game with a page of its own (Still Life, Headcount, Rebound and Showdown, in 3D) runs in a frame; it reports scores and asks to go back by message.
 function launchGame(info) {
   $("games-menu-view").hidden = true; $("game-view").hidden = false;
   $("game-title").textContent = info.title; $("game-help").textContent = info.help;
@@ -592,7 +592,7 @@ function showGamesMenu() {
   $("game-view").hidden = true; $("games-menu-view").hidden = false; renderGamesMenu(); $("games-menu").focus();
 }
 addEventListener("message", (e) => {
-  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount"].includes(e.data?.source) || !pageGame) return;
+  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount", "rebound", "showdown"].includes(e.data?.source) || !pageGame) return;
   if (e.data.type === "back") showGamesMenu();
   else if (e.data.type === "score" && Number.isFinite(e.data.score)) submit(pageGame.title, Math.round(e.data.score));
 });
