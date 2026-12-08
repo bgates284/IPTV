@@ -371,8 +371,10 @@ internal sealed class BannerView : Control
     public int Measure(int width, int pageHeight)
     {
         var image = images.Get(url);
-        fullHeight = image == null || pageHeight < 560 * K || width < 320 * K ? 0
-            : Math.Min((int)(image.Height * Math.Min(1f, (float)width / image.Width)), (int)(pageHeight * MaxPageShare));
+        // Short pages (a 1080p screen at 150% scaling leaves about 500) get a shorter banner rather than none.
+        float share = pageHeight < 700 * K ? 0.42f : MaxPageShare;
+        fullHeight = image == null || pageHeight < 360 * K || width < 320 * K ? 0
+            : Math.Min((int)(image.Height * Math.Min(1f, (float)width / image.Width)), (int)(pageHeight * share));
         return (int)(fullHeight * SolidShare);
     }
     /// <summary>The banner, faded at the bottom and sides, at the given width; null when there is none.</summary>
