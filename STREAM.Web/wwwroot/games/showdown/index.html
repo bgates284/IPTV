@@ -34,6 +34,14 @@
   .bar .fill { background: linear-gradient(180deg, #8dff9a, #2fbf63 55%, #1d9a4c); }
   .bar .fill.mid { background: linear-gradient(180deg, #ffe27a, #e5b324 55%, #c18f12); }
   .bar .fill.low { background: linear-gradient(180deg, #ff8a9c, #e23d5e 55%, #b51f42); }
+  .meter { display: flex; align-items: center; gap: 8px; width: 62%; }
+  .side.p2 .meter { flex-direction: row-reverse; }
+  .meter div { position: relative; flex: 1; height: 7px; border-radius: 4px; background: rgba(10, 8, 22, 0.75); border: 1px solid rgba(255, 255, 255, 0.14); overflow: hidden; transform: skewX(-14deg); }
+  .side.p2 .meter div { transform: skewX(14deg); }
+  .meter i { position: absolute; top: 0; bottom: 0; left: 0; width: 0; opacity: 0.9; transition: width 0.15s; }
+  .side.p2 .meter i { left: auto; right: 0; }
+  .meter b { min-width: 86px; font-size: 11px; letter-spacing: 2px; color: var(--gold); text-shadow: 0 0 8px rgba(255, 180, 60, 0.6); }
+  .side.p2 .meter b { text-align: right; }
   .medals { display: flex; gap: 6px; height: 14px; }
   .side.p2 .medals { flex-direction: row-reverse; }
   .medals i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.35); }
@@ -121,12 +129,14 @@
   <div class="side p1">
     <div class="who"><span id="name0">ROOK</span><small id="tag0">YOU</small></div>
     <div class="bar"><i class="trail" id="trail0"></i><i class="fill" id="fill0"></i></div>
+    <div class="meter"><div><i id="meter0"></i></div><b id="mlabel0"></b></div>
     <div class="medals" id="medals0"></div>
   </div>
   <div id="mid"><div id="timer">60</div><div id="fightno">FIGHT 1 OF 6</div><div id="score">0</div></div>
   <div class="side p2">
     <div class="who"><span id="name1">KIRA</span><small id="tag1">CPU</small></div>
     <div class="bar"><i class="trail" id="trail1"></i><i class="fill" id="fill1"></i></div>
+    <div class="meter"><div><i id="meter1"></i></div><b id="mlabel1"></b></div>
     <div class="medals" id="medals1"></div>
   </div>
 </div>
@@ -198,9 +208,10 @@
     <b>J or Z</b><span>Punch: tap again to chain jab → hook → uppercut. ↓ uppercut · → flurry</span>
     <b>K or X</b><span>Kick. ↓ sweep (hits low) · → roundhouse · in the air, a jump kick</span>
     <b>L or C</b><span>Special: an energy shot. → plus L: your dash attack</span>
-    <b>Space or Shift</b><span>Block (hold). Crouch and block to stop sweeps</span>
+    <b>Space or Shift</b><span>Block (hold). Crouch and block to stop sweeps. Block just as a hit lands to parry it</span>
+    <b>U or V</b><span>Overdrive, once your meter is full: a shove, then six seconds of harder, faster hits</span>
     <b>Finish it!</b><span>When you win a fight, press L while they're dazed</span>
-    <b>Gamepad</b><span>Stick to move, X punch, A kick, Y special, B or bumpers block</span>
+    <b>Gamepad</b><span>Stick to move, X punch, A kick, Y special, B or bumpers block, right trigger Overdrive</span>
     <b>M · P · Esc</b><span>Sound on or off · pause · back to Games</span>
   </div>
   <button id="card-button" type="button" disabled>Play</button>

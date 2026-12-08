@@ -11,6 +11,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { Reflector } from "three/addons/objects/Reflector.js";
 
 const $ = (id) => document.getElementById(id);
 const rand = Math.random, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -146,6 +147,9 @@ const sfx = (() => {
     bell() { tone(880, 0.9, "sine", 0.12); tone(1320, 0.7, "sine", 0.06); tone(1760, 0.5, "sine", 0.04); },
     ko() { tone(70, 1.1, "sine", 0.5, 0.5); noise(0.9, 0.4, 800, 50, 1); },
     tick() { tone(1000, 0.04, "square", 0.04); },
+    parry() { tone(1320, 0.35, "triangle", 0.16, 1.02); tone(1980, 0.25, "sine", 0.08); noise(0.1, 0.2, 5000, 2000, 2); },
+    overdrive() { tone(110, 0.9, "sawtooth", 0.12, 2); tone(165, 0.9, "sawtooth", 0.08, 2); noise(0.6, 0.3, 400, 3000, 2, 0, "bandpass", 0.05); },
+    ready() { notes(523, [0, 7, 12], 0.09, "triangle", 0.07, 0.05); },
     select() { tone(660, 0.06, "triangle", 0.08); },
     confirm() { notes(392, [0, 7, 12], 0.12, "square", 0.07, 0.06); },
     win() { notes(392, [0, 4, 7, 12, 16, 19, 24], 0.24, "triangle", 0.14, 0.08); },
@@ -172,7 +176,7 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(16, 16), 0.45, 0.5, 0.88);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
-scene.add(new THREE.HemisphereLight(0xa9a6ff, 0x2a1f30, 1.1));
+const hemi = new THREE.HemisphereLight(0xa9a6ff, 0x2a1f30, 1.1); scene.add(hemi);
 // A soft fill from the camera side so faces and costumes read clearly.
 const fill = new THREE.DirectionalLight(0xffe9d8, 1.1); fill.position.set(40, 90, 400); scene.add(fill);
 const moonLight = new THREE.DirectionalLight(0xc4ccff, 1.5);
@@ -189,18 +193,19 @@ const warm = new THREE.PointLight(0xff9a4a, 0.6, 700, 0); warm.position.set(0, 1
 const css = (c, a = 1) => `rgba(${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)},${a})`;
 const glow = (c, k = 1) => new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k), toneMapped: false, fog: false });
 // Sky: a gradient dome with stars.
+const skyU = { hor: { value: new THREE.Color(0.22, 0.08, 0.22) }, mid: { value: new THREE.Color(0.07, 0.04, 0.17) }, top: { value: new THREE.Color(0.012, 0.012, 0.045) } };
 const sky = new THREE.Mesh(new THREE.SphereGeometry(5000, 32, 16), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, fog: false,
+  side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyU,
   vertexShader: "varying vec3 vP; void main() { vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
-  fragmentShader: `varying vec3 vP;
+  fragmentShader: `uniform vec3 hor, mid, top; varying vec3 vP;
     void main() {
       float h = vP.y;
-      vec3 hor = vec3(0.22, 0.08, 0.22), mid = vec3(0.07, 0.04, 0.17), top = vec3(0.012, 0.012, 0.045);
       vec3 c = mix(hor, mid, smoothstep(-0.02, 0.22, h)); c = mix(c, top, smoothstep(0.22, 0.75, h));
       gl_FragColor = vec4(c, 1.0);
     }`,
 }));
 scene.add(sky);
+const starsMat = new THREE.PointsMaterial({ color: 0xbfc4ff, size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0.6, fog: false, depthWrite: false });
 {
   const n = 700, pos = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
@@ -208,7 +213,7 @@ scene.add(sky);
     pos.set([Math.cos(a) * Math.cos(e) * 4600, Math.sin(e) * 4600, Math.sin(a) * Math.cos(e) * 4600 - 600], i * 3);
   }
   const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0xbfc4ff, size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0.6, fog: false, depthWrite: false })));
+  scene.add(new THREE.Points(g, starsMat));
 }
 // A soft, pale moon (deliberately dim) with a faint halo.
 const softDisc = (() => {
@@ -257,7 +262,12 @@ function floorTextures() {
   return { map, emblem };
 }
 const FT = floorTextures();
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1100), new THREE.MeshStandardMaterial({ map: FT.map, roughness: 0.78, metalness: 0.05 }));
+// A rain-slicked courtyard: a mirror just under a stone floor that lets some of it through, so lanterns,
+// neon and the fighters reflect softly in the wet stone.
+const mirror = new Reflector(new THREE.PlaneGeometry(1800, 1100), { textureWidth: 1024, textureHeight: 640, color: 0x4a4656, clipBias: 0.003 });
+mirror.rotation.x = -Math.PI / 2; mirror.position.set(0, -0.3, -300); scene.add(mirror);
+const floorMat = new THREE.MeshStandardMaterial({ map: FT.map, roughness: 0.68, metalness: 0.05, transparent: true, opacity: 0.87 });
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1100), floorMat);
 floor.rotation.x = -Math.PI / 2; floor.position.z = -300; floor.receiveShadow = true; scene.add(floor);
 const runeMat = new THREE.MeshBasicMaterial({ map: FT.emblem, color: ACCENT.clone().multiplyScalar(0.4), transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
 const rune = new THREE.Mesh(new THREE.CircleGeometry(150, 64), runeMat); rune.rotation.x = -Math.PI / 2; rune.position.y = 0.3; rune.scale.set(1.5, 0.72, 1); scene.add(rune);
@@ -317,8 +327,46 @@ const petalGeo = new THREE.PlaneGeometry(2.2, 1.4);
 const petals = new THREE.InstancedMesh(petalGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(0.95, 0.32, 0.55), side: THREE.DoubleSide, transparent: true, opacity: 0.8 }), PETALS);
 const petalData = Array.from({ length: PETALS }, () => ({ x: (rand() - 0.5) * 900, y: rand() * 260, z: -300 + rand() * 330, s: 0.35 + rand() * 0.55, ph: rand() * 6, sp: 0.5 + rand() }));
 scene.add(petals);
+// Embers rising slowly from the lanterns' side of the courtyard (soft, steady glows; nothing blinks).
+const EMBERS = 70;
+const emberGeo = new THREE.BufferGeometry(), emberPos = new Float32Array(EMBERS * 3);
+const emberData = Array.from({ length: EMBERS }, () => ({ x: (rand() - 0.5) * 760, y: rand() * 220, z: -420 + rand() * 380, sp: 6 + rand() * 10, ph: rand() * 6 }));
+emberGeo.setAttribute("position", new THREE.BufferAttribute(emberPos, 3));
+const emberMat = new THREE.PointsMaterial({ map: softDisc, color: new THREE.Color(1, 0.45, 0.12), size: 7, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+const embers = new THREE.Points(emberGeo, emberMat); embers.frustumCulled = false; scene.add(embers);
+
+// Four moods for the courtyard, one per fight: the light, sky, fog and glows all change together.
+const MOODS = [
+  { name: "Moonlit Court", hor: [0.22, 0.08, 0.22], mid: [0.07, 0.04, 0.17], top: [0.012, 0.012, 0.045], fog: 0x140c22, dens: 0.0009, sky: 0xa9a6ff, gnd: 0x2a1f30,
+    rimL: 0x58c8ff, rimR: 0xff5fa2, warm: 0xff9a4a, moon: [0.78, 0.7, 0.6], halo: 0xb59aff, lantern: [1, 0.17, 0.03], petal: [0.95, 0.32, 0.55], ember: [1, 0.45, 0.12], stars: 0.6, mirror: 0x4a4656 },
+  { name: "Ember Dusk", hor: [0.5, 0.16, 0.07], mid: [0.2, 0.06, 0.13], top: [0.035, 0.018, 0.06], fog: 0x26101a, dens: 0.001, sky: 0xffb08a, gnd: 0x2c1a1e,
+    rimL: 0xff9a4a, rimR: 0xff4d8d, warm: 0xffa050, moon: [0.95, 0.5, 0.26], halo: 0xff7a3d, lantern: [1, 0.22, 0.02], petal: [1, 0.5, 0.25], ember: [1, 0.5, 0.1], stars: 0.25, mirror: 0x58423f },
+  { name: "Jade Mist", hor: [0.06, 0.2, 0.2], mid: [0.03, 0.08, 0.11], top: [0.008, 0.018, 0.035], fog: 0x0c1a1e, dens: 0.0014, sky: 0x9affe0, gnd: 0x14201e,
+    rimL: 0x36f2d0, rimR: 0x9a7bff, warm: 0x7affc8, moon: [0.68, 0.84, 0.78], halo: 0x7affd8, lantern: [0.15, 1, 0.55], petal: [0.45, 0.95, 0.6], ember: [0.3, 1, 0.7], stars: 0.45, mirror: 0x3e5452 },
+  { name: "Blood Moon", hor: [0.3, 0.035, 0.05], mid: [0.1, 0.02, 0.05], top: [0.02, 0.005, 0.02], fog: 0x1a0710, dens: 0.0011, sky: 0xff9a9a, gnd: 0x200a10,
+    rimL: 0xff3a3a, rimR: 0xff9a4a, warm: 0xff5030, moon: [0.85, 0.16, 0.1], halo: 0xff3030, lantern: [1, 0.08, 0.04], petal: [0.7, 0.08, 0.12], ember: [1, 0.18, 0.06], stars: 0.35, mirror: 0x4e363c },
+];
+let mood = MOODS[0];
+function setMood(i) {
+  const m = mood = MOODS[i % MOODS.length], C = (a) => new THREE.Color(a[0], a[1], a[2]);
+  skyU.hor.value.copy(C(m.hor)); skyU.mid.value.copy(C(m.mid)); skyU.top.value.copy(C(m.top));
+  scene.fog.color.set(m.fog); scene.fog.density = m.dens; scene.background = scene.fog.color;
+  hemi.color.set(m.sky); hemi.groundColor.set(m.gnd);
+  rimL.color.set(m.rimL); rimR.color.set(m.rimR); warm.color.set(m.warm);
+  moon.material.color.copy(C(m.moon)); halo.material.color.set(m.halo);
+  lanternMat.color.copy(C(m.lantern)).multiplyScalar(1.1); windowMat.color.copy(C(m.lantern));
+  petals.material.color.copy(C(m.petal)); emberMat.color.copy(C(m.ember)); starsMat.opacity = m.stars;
+  mirror.material.uniforms.color.value.set(m.mirror);
+}
 // A soft glow disc under each fighter, in their colour.
 const discTex = softDisc;
+// Overdrive aura: a soft column of light around a fighter, fading towards the top.
+const auraTex = (() => {
+  const c = document.createElement("canvas"); c.width = 4; c.height = 128; const g = c.getContext("2d");
+  const r = g.createLinearGradient(0, 0, 0, 128); r.addColorStop(0, "rgba(255,255,255,0)"); r.addColorStop(0.6, "rgba(255,255,255,0.5)"); r.addColorStop(1, "rgba(255,255,255,1)");
+  g.fillStyle = r; g.fillRect(0, 0, 4, 128); const t = new THREE.CanvasTexture(c); return t;
+})();
+const auraGeo = new THREE.CylinderGeometry(13, 17, 62, 28, 1, true); auraGeo.translate(0, 31, 0);
 
 // ---- Characters and motions -----------------------------------------------------------------------------
 const MOTIONS = {
@@ -430,13 +478,16 @@ class Fighter {
     } else { this.model = standIn(def.c, def.h); this.clips = {}; this.travel = 0.29 * this.k; }
     this.disc = new THREE.Mesh(new THREE.CircleGeometry(16 * this.k, 32), new THREE.MeshBasicMaterial({ map: discTex, color: def.c.clone().multiplyScalar(0.7), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
     this.disc.rotation.x = -Math.PI / 2; this.disc.position.y = 0.5;
-    this.root.add(this.model); scene.add(this.root, this.disc);
+    this.aura = new THREE.Mesh(auraGeo, new THREE.MeshBasicMaterial({ map: auraTex, color: def.c.clone().multiplyScalar(0.9), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    this.aura.scale.setScalar(this.k); this.aura.visible = false;
+    this.root.add(this.model); scene.add(this.root, this.disc, this.aura);
+    this.meter = 0; this.od = 0; this.guardAt = -9;
     this.actions = {}; this.cur = null; this.curName = ""; this.mode = "loop"; this.ct = 0; this.cs = 1;
     this.hpMax = def.hp || 100; this.reset(0, 1);
   }
   reset(x, face) {
     Object.assign(this, { x, y: 0, vy: 0, vx: 0, kx: 0, face, hp: this.hpMax, shownHp: this.hpMax, trailHp: this.hpMax, st: "free", t: 0, posture: "stand",
-      move: null, hitDone: [], connected: false, projDone: false, buf: null, projCd: 0, combo: 0, juggles: 0, lastRoot: 0, ko: false, perfect: true });
+      move: null, hitDone: [], connected: false, projDone: false, buf: null, projCd: 0, combo: 0, juggles: 0, lastRoot: 0, ko: false, perfect: true, od: 0, guardAt: -9 });
     this.in = { dir: 0, down: false, block: false, jump: false };
     this.loop(this.def.idle, 1, 0);
   }
@@ -475,7 +526,7 @@ class Fighter {
   get air() { return this.y > 4 || (this.st === "move" && this.move.airT && this.ct >= this.move.airT[0] && this.ct <= this.move.airT[1]) || this.st === "air"; }
   get crouching() { return this.st === "free" && (this.posture === "crouch" || this.posture === "cblock"); }
   get chestY() { return this.y + 31 * this.k; }
-  dispose() { this.mixer?.stopAllAction(); this.root.removeFromParent(); this.disc.removeFromParent(); }
+  dispose() { this.mixer?.stopAllAction(); this.root.removeFromParent(); this.disc.removeFromParent(); this.aura.removeFromParent(); }
 }
 
 // ---- Effects: sparks, rings, projectiles --------------------------------------------------------------------
@@ -533,7 +584,7 @@ function killShot(s, popIt = true) { if (popIt) { burst(s.x, s.y + (s.wave ? 6 :
 
 // ---- Game state -----------------------------------------------------------------------------------------------
 const S = {
-  phase: "loading", sub: "", subT: 0, demo: true, score: 0, wins: [0, 0], round: 1, time: ROUND_TIME, hitstop: 0, slow: 0, shake: 0,
+  phase: "loading", sub: "", subT: 0, gt: 0, firstHit: false, demo: true, score: 0, wins: [0, 0], round: 1, time: ROUND_TIME, hitstop: 0, slow: 0, shake: 0,
   f: [], ai: [null, null], pick: 0, ladder: [], stage: 0, you: null, finisher: null, newBest: false, champion: false,
 };
 let unlocked = !!store.get("goliath", false);
@@ -570,7 +621,7 @@ function startMove(f, name) {
   const m = MOVES[name];
   const wasAir = f.st === "air";
   f.st = "move"; f.move = m; f.t = 0; f.hitDone = (m.hits || []).map(() => false); f.connected = false; f.projDone = false;
-  f.once(m.clip, m.from, m.spd * (f.def.speed > 1 ? f.def.speed : 1), 0.08); f.lastRoot = f.rootAt(m.clip, m.from);
+  f.once(m.clip, m.from, m.spd * (f.def.speed > 1 ? f.def.speed : 1) * (f.od > 0 ? 1.15 : 1), 0.08); f.lastRoot = f.rootAt(m.clip, m.from);
   if (m.air) { f.airUsed = true; if (!wasAir) f.vy = Math.max(f.vy, 60); }
   if (m.proj && !m.hits) f.projCd = 0.9;
   sfx.swing(m.special || (m.hits && m.hits[0].dmg >= 10));
@@ -605,9 +656,20 @@ function contact(f, o, lvl) {
   const y = o.y + (lvl === "low" ? 8 : lvl === "mid" ? 30 : 42) * o.k;
   return [o.x - f.face * 6 * o.k, y];
 }
-function blocked(f, o, hit) {
-  const chip = (hit.chip || 0) * hit.dmg * f.def.power;
-  o.hp = Math.max(o.hp > 1 ? 1 : 0, o.hp - chip);
+function blocked(f, o, hit, ranged = false) {
+  // A parry: blocking just as the hit arrives takes no damage and throws the attacker off balance.
+  if (S.gt - o.guardAt < 0.18 && !(S.finisher?.go)) {
+    o.st = "free"; o.kx = f.face * 30; o.meter = Math.min(100, o.meter + 18); o.guardAt = -9;
+    const [x, y] = contact(f, o, hit.lvl);
+    impact(x, y, new THREE.Color(1, 0.85, 0.4), 1.2); ring(x, y, new THREE.Color(1, 0.8, 0.3), 0.9); burst(x, y, 0, new THREE.Color(1, 0.85, 0.4), 12, 90, 0.8);
+    sfx.parry(); S.hitstop = 0.14; f.connected = true;
+    pop("PARRY!", o, new THREE.Color("#ffcf4d"), 1.25);
+    if (!S.demo && o === S.you) addScore(250);
+    if (!ranged) { f.st = "stagger"; f.t = 0; f.stun = 0.6; f.move = null; f.buf = null; f.once("stagger", 0.1, 1.25, 0.06); f.lastRoot = f.rootAt("stagger", f.ct); }
+    return;
+  }
+  const chip = (hit.chip || 0) * hit.dmg * f.def.power * (f.od > 0 ? 2 : 1);
+  o.hp = Math.max(o.hp > 1 ? 1 : 0, o.hp - chip); o.meter = Math.min(100, o.meter + 3);
   o.st = "block"; o.t = 0; o.stun = 0.14 + hit.dmg * 0.012; o.kx = f.face * (hit.push || 8) * 10;
   if (o.act("blockHit")) o.once("blockHit", 0.15, 1.8, 0.05);
   const [x, y] = contact(f, o, hit.lvl);
@@ -616,13 +678,21 @@ function blocked(f, o, hit) {
 }
 function landHit(f, o, hit, mult = 1) {
   const juggle = o.st === "fly";
+  // A counter hit: catching them while their own attack is still winding up.
+  const counter = o.st === "move" && !!o.move?.hits && o.ct < o.move.hits[0].t && !S.finisher?.go;
   o.combo = ["hit", "stagger", "fly", "block"].includes(o.st) && o.st !== "block" ? o.combo + 1 : 1;
   const scale = Math.max(0.45, 1 - 0.1 * (o.combo - 1)) * (juggle ? 0.7 : 1);
-  const dmg = (hit.dmg * f.def.power / o.def.def) * scale * mult;
+  const dmg = (hit.dmg * f.def.power / o.def.def) * scale * mult * (counter ? 1.3 : 1) * (f.od > 0 ? 1.3 : 1);
   o.hp = Math.max(0, o.hp - dmg); o.perfect = false;
   f.connected = true;
-  const heavy = hit.dmg >= 10 || !!hit.knock;
-  S.hitstop = heavy ? 0.1 : 0.065; S.shake = Math.max(S.shake, heavy ? 2.2 : 0.9);
+  f.meter = Math.min(100, f.meter + dmg * (f.od > 0 ? 0 : 1.5)); o.meter = Math.min(100, o.meter + dmg * 0.9);
+  const heavy = hit.dmg >= 10 || !!hit.knock || counter;
+  S.hitstop = counter ? 0.13 : heavy ? 0.1 : 0.065; S.shake = Math.max(S.shake, heavy ? 2.2 : 0.9);
+  const you = !S.demo && f === S.you;
+  if (counter) { pop("COUNTER!", o, new THREE.Color("#ff8a3d"), 1.15); if (you) addScore(200); }
+  if (!S.firstHit && S.sub === "fight") { S.firstHit = true; pop("FIRST HIT", f, f.def.c, 1); if (you) addScore(200); }
+  const call = { 4: "Brutal!", 6: "Savage!", 9: "Unstoppable!" }[o.combo];
+  if (call) { pop(call.toUpperCase(), o, new THREE.Color("#ffcf4d"), 1.3); sfx.say(call); if (you) addScore(100 * o.combo); }
   const [x, y] = contact(f, o, hit.lvl);
   impact(x, y, f.def.c, heavy ? 1.35 : 0.95); burst(x, y, 0, f.def.c, heavy ? 18 : 10, heavy ? 110 : 80); if (heavy) ring(x, y, f.def.c, 0.8);
   sfx.hit(heavy);
@@ -685,9 +755,25 @@ function finishLanded(f, o) {
   showBanner("SHOWSTOPPER!", f.def.name + " wins", "gold", 3.2);
 }
 
+// Overdrive: with a full meter, a burst of power that shoves the opponent back, then six seconds of
+// harder, faster hits (and blocks that chip more).
+const OD_TIME = 6;
+function overdrive(f) {
+  if (f.meter < 100 || f.od > 0 || f.st !== "free" || S.sub !== "fight") return false;
+  const o = other(f);
+  f.meter = 0; f.od = OD_TIME;
+  const gap = Math.abs(o.x - f.x);
+  if (gap < 70 && hittable(o) && o.st !== "fly") { o.kx = Math.sign(o.x - f.x || f.face) * 240; if (o.st === "free" || o.st === "block") { o.st = "hit"; o.t = 0; o.stun = 0.3; o.once("hitBody", 0, 1.6, 0.05); } }
+  burst(f.x, 30 * f.k, 0, f.def.c, 30, 140, 1.2); ring(f.x, 30 * f.k, f.def.c, 1.6); ring(f.x, 0.6, f.def.c, 2.4, true);
+  S.shake = Math.max(S.shake, 2); S.hitstop = 0.12; S.slow = Math.max(S.slow, 0.35);
+  sfx.overdrive(); sfx.say("Overdrive!");
+  pop("OVERDRIVE", f, f.def.c, 1.35);
+  return true;
+}
+
 // ---- Fighter update -------------------------------------------------------------------------------------------
 function stepFighter(f, o, dt) {
-  f.t += dt; f.projCd -= dt;
+  f.t += dt; f.projCd -= dt; if (f.od > 0) f.od = Math.max(0, f.od - dt);
   if (f.buf && (f.buf.t -= dt) <= 0) f.buf = null;
   const want = o.x >= f.x ? 1 : -1;
   const control = S.sub === "fight" || (S.sub === "finish" && f === S.finisher?.by);
@@ -701,9 +787,11 @@ function stepFighter(f, o, dt) {
         break;
       }
       const p = f.in.block ? (f.in.down ? "cblock" : "block") : f.in.down ? "crouch" : f.in.dir ? "walk" : "stand";
+      // The parry window opens as the guard goes up (not for guards tapped again straight after).
+      if ((p === "block" || p === "cblock") && f.posture !== "block" && f.posture !== "cblock") { f.guardAt = S.gt - (f.lastGuard ?? -9) < 0.45 ? -9 : S.gt; f.lastGuard = S.gt; }
       f.posture = p;
       if (p === "walk") {
-        const sp = (f.in.dir > 0 ? WALK : WALKB) * f.def.speed;
+        const sp = (f.in.dir > 0 ? WALK : WALKB) * f.def.speed * (f.od > 0 ? 1.15 : 1);
         f.x += f.in.dir * f.face * sp * dt;
         f.loop(f.in.dir > 0 ? "walk" : "walkBack", clamp(sp / (f.in.dir > 0 ? 31 : 35) / f.k, 0.7, 2), 0.15);
       } else if (p === "block") f.loop("block", 1, 0.08);
@@ -801,7 +889,7 @@ function stepShots(dt) {
     else { const top = o.y + (o.crouching ? 27 : 50) * o.k; if (s.y > top || s.y < o.y - 4) continue; }
     const hit = { dmg: s.dmg, lvl: s.wave ? "low" : "high", stun: 0.5, push: 14, chip: 0.15, knock: s.wave ? "sweep" : undefined };
     const f = s.owner, face = f.face; f.face = Math.sign(o.x - s.x) || face;
-    if (blocks(o, hit.lvl)) blocked(f, o, hit); else landHit(f, o, hit);
+    if (blocks(o, hit.lvl)) blocked(f, o, hit, true); else landHit(f, o, hit);
     f.face = face; killShot(s); sfx.pop();
   }
   for (let i = shots.length - 1; i >= 0; i--) if (shots[i].dead) shots.splice(i, 1);
@@ -829,6 +917,7 @@ function think(f, o, ai, dt) {
     if (next === "special") { f.in.dir = 1; press(f, "special"); } else if (next) f.buf = { name: next, t: 0.3 };
   }
   if (ai.t > 0) return;
+  if (f.meter >= 100 && gap < 90 && rand() < 0.25 + ai.d * 0.5 && overdrive(f)) return;
   ai.t = ai.react * (0.6 + rand() * 0.8);
   if (f.st !== "free" && f.st !== "block") return;
   // Incoming: an attack about to land, or a shot.
@@ -889,7 +978,7 @@ function startRound(first) {
   const [a, b] = S.f;
   for (const s of shots) killShot(s, false); shots.length = 0;
   a.reset(-62, 1); b.reset(62, -1);
-  S.time = ROUND_TIME; S.finisher = null; S.slow = 0; S.cut = false; S.sub = first ? "intro" : "ready"; S.subT = 0; S.said = {}; S.lastWinner = undefined;
+  S.firstHit = false; S.time = ROUND_TIME; S.finisher = null; S.slow = 0; S.cut = false; S.sub = first ? "intro" : "ready"; S.subT = 0; S.said = {}; S.lastWinner = undefined;
   // The opening: both fighters size each other up (longer when it follows the versus screen).
   S.introLen = S.demo ? 3.2 : 4.8;
   $("prompt").hidden = true;
@@ -897,7 +986,7 @@ function startRound(first) {
   camSnap = true;
 }
 function step(dt) {
-  S.subT += dt;
+  S.subT += dt; S.gt += dt;
   const [a, b] = S.f;
   switch (S.sub) {
     case "intro": if (S.subT > S.introLen) { S.sub = "ready"; S.subT = 0; for (const f of S.f) if (f.st === "intro") { f.st = "free"; f.loop(f.def.idle, 1, 0.3); } } break;
@@ -979,7 +1068,14 @@ function syncWorld(dt, real, time) {
     f.root.position.set(f.x, f.y, 0);
     const wantRot = S.phase === "select" ? 0.35 : f.face * Math.PI / 2;
     f.root.rotation.y += (wantRot - f.root.rotation.y) * (1 - Math.exp(-14 * real));
-    f.disc.position.x = f.x; f.disc.material.opacity = 0.45 / (1 + f.y * 0.05);
+    // Full meter: the disc breathes slowly. Overdrive: a soft column of light rises around them.
+    const full = f.meter >= 100 && S.phase !== "select";
+    f.disc.position.x = f.x; f.disc.material.opacity = (0.45 + (full || f.od > 0 ? 0.25 + 0.12 * Math.sin(time * 2.4) : 0)) / (1 + f.y * 0.05);
+    f.disc.scale.setScalar(f.od > 0 ? 1.5 : full ? 1.25 : 1);
+    const want = f.od > 0 ? Math.min(1, f.od) * (0.12 + 0.03 * Math.sin(time * 2)) : 0;
+    f.aura.material.opacity += (want - f.aura.material.opacity) * (1 - Math.exp(-6 * real));
+    f.aura.visible = f.aura.material.opacity > 0.01;
+    f.aura.position.set(f.x, f.y, 0); f.aura.rotation.y = time * 0.6;
   }
   // Camera.
   const [a, b] = S.f;
@@ -1037,6 +1133,12 @@ function syncWorld(dt, real, time) {
     petals.setMatrixAt(i, m4);
   }
   petals.instanceMatrix.needsUpdate = true;
+  for (let i = 0; i < EMBERS; i++) {
+    const e = emberData[i];
+    e.y += e.sp * real; if (e.y > 240) { e.y = 0; e.x = (rand() - 0.5) * 760; }
+    emberPos[i * 3] = e.x + Math.sin(time * 0.5 + e.ph) * 12; emberPos[i * 3 + 1] = e.y; emberPos[i * 3 + 2] = e.z;
+  }
+  emberGeo.attributes.position.needsUpdate = true;
   rune.material.opacity = 0.32 + 0.06 * Math.sin(time * 0.8);
 }
 
@@ -1049,7 +1151,7 @@ function toScreen(x, y, z) {
 function pop(text, at, color, size = 1) {
   const el = document.createElement("div"); el.className = "pop"; el.textContent = text;
   el.style.color = css(color); el.style.fontSize = 18 * size + "px"; marks.append(el);
-  pops.push({ el, x: at.x, y: (at.k || 1) * 52 + 18, z: 0, life: 1.4 });
+  pops.push({ el, x: at.x, y: (at.y || 0) + (at.k || 1) * 44 + 6, z: 0, life: 1.4 });
 }
 function addScore(n) { S.score += n; }
 const comboT = [0, 0];
@@ -1079,6 +1181,13 @@ function syncHud(dt) {
       f.trailHp = f.trailHp > f.hp ? Math.max(f.hp, f.trailHp - f.hpMax * 0.35 * dt) : f.hp;
       $("fill" + i).style.width = frac * 100 + "%"; $("trail" + i).style.width = (f.trailHp / f.hpMax) * 100 + "%";
       $("fill" + i).className = "fill" + (frac < 0.25 ? " low" : frac < 0.5 ? " mid" : "");
+      // The Overdrive meter: fills, then reads READY; during Overdrive it drains with the time left.
+      const mfrac = f.od > 0 ? f.od / OD_TIME : f.meter / 100, el = $("meter" + i);
+      el.style.width = mfrac * 100 + "%"; el.style.background = css(f.def.c);
+      const label = f.od > 0 ? "OVERDRIVE" : f.meter >= 100 ? (i === 0 ? "READY · U" : "READY") : "";
+      if ($("mlabel" + i).textContent !== label) $("mlabel" + i).textContent = label;
+      if (f.meter >= 100 && !f.wasFull && i === 0 && S.sub === "fight") sfx.ready();
+      f.wasFull = f.meter >= 100;
     }
     const t = Math.ceil(S.time); $("timer").textContent = t; $("timer").classList.toggle("low", t <= 10);
     $("score").textContent = fmt(S.score);
@@ -1113,6 +1222,7 @@ function showCard(title, line, hint, button) {
 function startDemo() {
   S.demo = true; S.phase = "title"; S.ladder = [];
   const pool = ROSTER.filter((d) => !d.boss), [d0, d1] = shuffle([...pool]);
+  setMood(Math.floor(rand() * 3));
   newFight(d0, d1, 0.55);
 }
 function playable() { return ROSTER.filter((d) => !d.boss || unlocked); }
@@ -1158,7 +1268,8 @@ function nextFight() {
   S.demo = false; S.phase = "versus"; S.phaseT = 0; $("card").hidden = true; hudKey = "";
   $("vs-l").innerHTML = `${me.name}<small>${me.style}</small>`; $("vs-l").style.color = me.color;
   $("vs-r").innerHTML = `${foe.name}<small>${foe.style}</small>`; $("vs-r").style.color = foe.color;
-  $("vs-at").textContent = `FIGHT ${S.stage + 1} OF ${S.ladder.length}${foe.boss ? "  ·  FINAL" : ""}`;
+  setMood(foe.boss ? 3 : S.stage % 3);
+  $("vs-at").textContent = `FIGHT ${S.stage + 1} OF ${S.ladder.length}  ·  ${mood.name.toUpperCase()}${foe.boss ? "  ·  FINAL" : ""}`;
   $("vs").hidden = false;
   // Rivals get tougher up the ladder.
   const level = foe.boss ? 0.85 : clamp(0.18 + S.stage * 0.13, 0, 0.8);
@@ -1235,6 +1346,7 @@ addEventListener("keydown", (e) => {
     held[DIRS[key]] = true;
   }
   if (BUTTONS[key] && !e.repeat) youPress(BUTTONS[key]);
+  if ((key === "u" || key === "v") && !e.repeat) overdrive(S.you);
 });
 addEventListener("keyup", (e) => { const key = e.key.toLowerCase(); if (DIRS[key]) held[DIRS[key]] = false; });
 // Standard gamepad mapping: X punch, A kick, Y special, B / bumpers block, Start pause.
@@ -1245,7 +1357,7 @@ function pollPad() {
   let pads = []; try { pads = navigator.getGamepads ? [...navigator.getGamepads()] : []; } catch { pads = []; }
   const p = pads.find((q) => q && q.connected); if (!p) { padState = out; return; }
   const b = (i) => !!p.buttons[i]?.pressed, ax = p.axes[0] || 0, ay = p.axes[1] || 0;
-  out.left = b(14) || ax < -0.45; out.right = b(15) || ax > 0.45; out.up = b(12) || ay < -0.6; out.down = b(13) || ay > 0.55; out.block = b(1) || b(4) || b(5) || b(6) || b(7);
+  out.left = b(14) || ax < -0.45; out.right = b(15) || ax > 0.45; out.up = b(12) || ay < -0.6; out.down = b(13) || ay > 0.55; out.block = b(1) || b(4) || b(5) || b(6);
   const edge = (name, now) => { const was = padPrev[name]; padPrev[name] = now; return now && !was; };
   if (edge("start", b(9)) || edge("a0", b(0) && S.phase !== "fight")) { if (S.phase === "fight") pause(); else primary(); }
   if (S.phase === "select") { if (edge("l", out.left)) choose(ROSTER.indexOf(playable()[(playable().indexOf(ROSTER[S.pick]) - 1 + playable().length) % playable().length])); if (edge("r", out.right)) choose(ROSTER.indexOf(playable()[(playable().indexOf(ROSTER[S.pick]) + 1) % playable().length])); }
@@ -1254,7 +1366,8 @@ function pollPad() {
     if (edge("x", b(2))) youPress("punch");
     if (edge("a", b(0))) youPress("kick");
     if (edge("y", b(3))) youPress("special");
-  } else { edge("up", out.up); edge("x", b(2)); edge("a", b(0)); edge("y", b(3)); }
+    if (edge("rt", b(7))) overdrive(S.you);
+  } else { edge("up", out.up); edge("x", b(2)); edge("a", b(0)); edge("y", b(3)); edge("rt", b(7)); }
   padState = out;
 }
 canvas.addEventListener("pointerdown", () => { canvas.focus(); sfx.ensure(); if (S.phase === "title") openSelect(); });
@@ -1295,4 +1408,4 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 // For automated play-testing.
-window.__showdown = { S, MOVES, ROSTER, press, startMove, openSelect, confirmPick, choose, nextFight, primary, get shots() { return shots; }, get assets() { return assets; }, doFinisher, makeAI };
+window.__showdown = { S, MOVES, ROSTER, overdrive, setMood, MOODS, press, startMove, openSelect, confirmPick, choose, nextFight, primary, get shots() { return shots; }, get assets() { return assets; }, doFinisher, makeAI };
