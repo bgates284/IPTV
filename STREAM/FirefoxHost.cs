@@ -151,15 +151,40 @@ internal sealed class FirefoxHost : IDisposable
         catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>STREAM's main window, which Firefox must stay directly above.</summary>
+    public IntPtr Anchor { get; set; }
     /// <summary>Shows Firefox over <paramref name="screenBounds"/> (physical pixels), above STREAM.</summary>
-    public void Show(Rectangle screenBounds) { target = screenBounds; shown = true; Apply(); }
+    public void Show(Rectangle screenBounds) { target = screenBounds; shown = true; Apply(); _ = SettleAsync(); }
+    // Clicking STREAM's sidebar can leave Firefox stacked under STREAM a moment after it is shown (the click
+    // finishes activating STREAM afterwards), which left only the message beneath it on view; check again shortly.
+    private async Task SettleAsync()
+    {
+        foreach (int ms in new[] { 120, 400, 1000 }) { await Task.Delay(ms); if (shown && IsRunning && IsBelowAnchor()) Restack(); }
+    }
     public void Hide()
     {
         shown = false;
         if (IsRunning && IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
     }
     /// <summary>Keeps Firefox stacked just above STREAM after STREAM is activated, without taking focus.</summary>
-    public void Raise() { if (shown && IsRunning) SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); }
+    public void Raise() { if (shown && IsRunning) Restack(); }
+    // Puts Firefox directly above STREAM: under whatever is above STREAM, so it never jumps over other apps.
+    private void Restack()
+    {
+        IntPtr above = Anchor == IntPtr.Zero ? IntPtr.Zero : GetWindow(Anchor, GW_HWNDPREV);
+        if (above == window) return;
+        // Above STREAM sits nothing, or only always-on-top windows (the taskbar, say): then simply go to the top.
+        bool topmost = above != IntPtr.Zero && (GetWindowLongPtr(above, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
+        SetWindowPos(window, above == IntPtr.Zero || topmost ? HWND_TOP : above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    private bool IsBelowAnchor()
+    {
+        if (Anchor == IntPtr.Zero) return false;
+        IntPtr h = GetWindow(window, GW_HWNDPREV);
+        for (int n = 0; h != IntPtr.Zero && n < 4000; n++, h = GetWindow(h, GW_HWNDPREV))
+            if (h == Anchor) return true;
+        return false;
+    }
 
     /// <summary>Called periodically: returns false once Firefox has been closed; re-applies placement if Firefox moved itself.</summary>
     public bool Poll()
@@ -177,6 +202,7 @@ internal sealed class FirefoxHost : IDisposable
             // A fullscreen video covers its monitor; leave it until Firefox restores itself.
             bool fullscreen = current == Screen.FromHandle(window).Bounds;
             if (!fullscreen && current != target) Apply();
+            else if (!fullscreen && IsBelowAnchor()) Restack();
         }
         return true;
     }
@@ -199,6 +225,7 @@ internal sealed class FirefoxHost : IDisposable
             styledWindow = window; flags |= SWP_FRAMECHANGED;
         }
         SetWindowPos(window, HWND_TOP, target.X, target.Y, Math.Max(1, target.Width), Math.Max(1, target.Height), flags);
+        if (IsBelowAnchor()) Restack();
     }
 
     // The browser's main window: a visible, unowned Firefox top-level window belonging to the launcher or its
@@ -259,9 +286,9 @@ internal sealed class FirefoxHost : IDisposable
     }
 
     private const int GWL_STYLE = -16, GWL_EXSTYLE = -20, SW_HIDE = 0, SW_SHOWNOACTIVATE = 4, WM_CLOSE = 0x0010;
-    private const uint GW_OWNER = 4, TH32CS_SNAPPROCESS = 0x2;
+    private const uint GW_OWNER = 4, GW_HWNDPREV = 3, TH32CS_SNAPPROCESS = 0x2;
     private const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_SYSMENU = 0x00080000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000, WS_POPUP = 0x80000000;
-    private const long WS_EX_APPWINDOW = 0x00040000, WS_EX_TOOLWINDOW = 0x00000080;
+    private const long WS_EX_APPWINDOW = 0x00040000, WS_EX_TOOLWINDOW = 0x00000080, WS_EX_TOPMOST = 0x00000008;
     private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20, SWP_SHOWWINDOW = 0x40;
     private static readonly IntPtr HWND_TOP = IntPtr.Zero;
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }

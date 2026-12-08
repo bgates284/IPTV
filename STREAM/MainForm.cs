@@ -333,7 +333,7 @@ public sealed class MainForm : Form
         if (name == "Radio") { radioCountryDefault = true; LoadRadio(); }
         UpdateShelfHeader();
         ShowLibrary(); // filters the new view; filtering it again here doubled the work on large playlists
-        if (youTubeView && !youTube.IsRunning) StartYouTube();
+        if (youTubeView && youTubeWeb == null && !youTube.IsRunning) StartYouTube();
         SyncYouTube();
     }
     private void SelectShelf(string name)
@@ -908,6 +908,8 @@ public sealed class MainForm : Form
     private async void StartYouTube()
     {
         youTubeMessage.Text = "Starting YouTube…"; youTubeRetry.Visible = false;
+        // Without Firefox, YouTube plays inside STREAM in WebView2 instead.
+        if (FirefoxHost.FindFirefox() == null) { StartYouTubeWeb(); return; }
         bool started = await youTube.EnsureStartedAsync();
         if (IsDisposed) return;
         youTubeOpen = started;
@@ -923,6 +925,15 @@ public sealed class MainForm : Form
     private void SyncYouTube()
     {
         bool inView = !resourcesDisposed && view == "YouTube" && library.Visible && youTubePanel.Visible;
+        if (youTubeWeb != null)
+        {
+            // The built-in player hides with the view by itself; only pause and resume are needed.
+            if (inView && !inYouTube) youTubeWeb.ResumeMedia();
+            else if (!inView && inYouTube) { if (youTubeFullScreen) SetYouTubeFullScreen(false); youTubeWeb.PauseMedia(); }
+            inYouTube = inView;
+            return;
+        }
+        if (IsHandleCreated) youTube.Anchor = Handle;
         bool resume = inView && !inYouTube && youTube.IsRunning;
         if (!inView && inYouTube && youTube.IsRunning) _ = youTube.PauseMediaAsync();
         inYouTube = inView;
@@ -930,6 +941,44 @@ public sealed class MainForm : Form
         if (!showing) { youTube.Hide(); return; }
         if (youTubePanel.Width > 0 && youTubePanel.Height > 0) youTube.Show(youTubePanel.RectangleToScreen(youTubePanel.ClientRectangle));
         if (resume) ResumeYouTubeSoon();
+    }
+    // YouTube in WebView2 (no Firefox on this PC). Fullscreen videos take the whole screen, like the player's
+    // fullscreen: the browser moves onto the window itself, which goes borderless over the monitor.
+    private YouTubeWebHost? youTubeWeb;
+    private bool youTubeFullScreen;
+    private Rectangle youTubeRestoreBounds;
+    private FormWindowState youTubeRestoreState;
+    private Size youTubeRestoreMinimum;
+    private void StartYouTubeWeb()
+    {
+        if (youTubeWeb != null) return;
+        youTubeMessage.Text = ""; youTubeRetry.Visible = false;
+        youTubeWeb = new YouTubeWebHost { Dock = DockStyle.Fill };
+        youTubeWeb.FullScreenChanged += (_, on) => BeginInvoke(() => SetYouTubeFullScreen(on));
+        youTubeWeb.ProblemChanged += (_, _) => BeginInvoke(() => status.Text = youTubeWeb?.Problem ?? "");
+        youTubePanel.Controls.Add(youTubeWeb); youTubeWeb.BringToFront();
+        SyncYouTube();
+    }
+    private void SetYouTubeFullScreen(bool on)
+    {
+        if (youTubeWeb == null || on == youTubeFullScreen || (on && !inYouTube)) return;
+        youTubeFullScreen = on;
+        SuspendLayout();
+        if (on)
+        {
+            youTubeRestoreState = WindowState; youTubeRestoreBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            youTubeRestoreMinimum = MinimumSize;
+            youTubePanel.Controls.Remove(youTubeWeb); Controls.Add(youTubeWeb); youTubeWeb.BringToFront();
+            MinimumSize = Size.Empty; WindowState = FormWindowState.Normal; Bounds = Screen.FromHandle(Handle).Bounds; TopMost = true;
+        }
+        else
+        {
+            youTubeWeb.ExitFullScreen();
+            Controls.Remove(youTubeWeb); youTubePanel.Controls.Add(youTubeWeb); youTubeWeb.BringToFront();
+            TopMost = false; WindowState = FormWindowState.Normal; MinimumSize = youTubeRestoreMinimum; Bounds = youTubeRestoreBounds;
+            if (youTubeRestoreState == FormWindowState.Maximized) WindowState = FormWindowState.Maximized;
+        }
+        ResumeLayout(true); ApplyResponsiveLayout();
     }
     // Play again only once Firefox is back on screen and has had a moment to wake its video; resuming while the
     // window is still hidden brings the sound back but leaves the picture frozen.
