@@ -27,6 +27,8 @@ export function loadSettings() {
     volume: Number.isFinite(s.volume) ? s.volume : 80,
     // Radio visuals style (see visualizer.js): "off" until chosen.
     visuals: ["off", "psychedelic", "spectrum", "oscilloscope", "rings"].includes(s.visuals) ? s.visuals : "off",
+    // Live TV language filter; empty for all languages.
+    liveLanguage: typeof s.liveLanguage === "string" ? s.liveLanguage : "",
   };
 }
 export function saveSettings(settings) {

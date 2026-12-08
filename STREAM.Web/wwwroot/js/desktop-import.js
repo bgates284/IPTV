@@ -1,5 +1,5 @@
 // Brings the desktop app's library into this browser: playlists (including provider logins in their
-// addresses), favorites, watch history, radio favorites, game scores, themes and the OMDb key. The local
+// addresses), favorites, watch history, radio favorites, game scores, themes and the OMDb and TMDb keys. The local
 // server reads them from %LOCALAPPDATA%/IPTVDashboard and Windows Credential Manager on request.
 import { load, save } from "./store.js";
 
@@ -22,6 +22,7 @@ export async function importDesktop() {
     themeName: s.ThemeName || current.themeName || "Midnight",
     customThemes: (s.CustomThemes ?? []).map(camelTheme),
     favorites: [...new Set([...(current.favorites ?? []), ...(s.Favorites ?? [])])],
+    liveLanguage: typeof s.LiveLanguage === "string" ? s.LiveLanguage : current.liveLanguage ?? "",
   });
   if (data.watchHistory) {
     const history = load("watch-history", {});
@@ -42,6 +43,7 @@ export async function importDesktop() {
     save("radio-favorites", [...existing, ...added]);
   }
   if (data.omdbKey) save("omdb-key", data.omdbKey);
+  if (data.tmdbKey) save("tmdb-key", data.tmdbKey);
   save("desktop-imported", Date.now());
   return true;
 }

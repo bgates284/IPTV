@@ -47,6 +47,7 @@ export function parsePlaylist(data) {
       const item = newItem({
         name: comma >= 0 ? info.slice(comma + 1).trim() || "Untitled channel" : "Untitled channel",
         group: rootCategory(group), isKids: isKidsCategory(group), sourceGroup: group, artworkUrl: artwork, url: line, kind,
+        tvgId: attribute(info, "tvg-id"),
       });
       enrichSeries(item, attribute(info, "series-name"), attribute(info, "season-number"), attribute(info, "episode-number"));
       result.push(item);
@@ -56,10 +57,14 @@ export function parsePlaylist(data) {
   return result;
 }
 
+const NO_LANGUAGES = Object.freeze([]);
 export function newItem(fields) {
   return {
     name: "", group: "Other", sourceGroup: "", artworkUrl: "", url: "", kind: "Live TV", favorite: false, isKids: false, isNews: false,
     seriesTitle: "", episodeTitle: "", seasonNumber: null, episodeNumber: null, episodes: null, stationId: "",
+    // tvgId: the playlist's tvg-id, e.g. "CNN.us@SD" (iptv-org channel and feed). languages: of a live channel
+    // (see languages.js); empty when unknown.
+    tvgId: "", languages: NO_LANGUAGES,
     resumeSummary: "", progress: 0, ...fields,
   };
 }
@@ -98,10 +103,13 @@ export function cards(source, search) {
     const episodes = list.slice().sort((a, b) => byEpisode(a, b) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     if (q && !episodes.some((e) => e.name.toLowerCase().includes(q) || e.seriesTitle.toLowerCase().includes(q))) continue;
     const first = episodes[0];
-    out.push(newItem({
+    const card = newItem({
       name: first.seriesTitle || first.name, seriesTitle: first.seriesTitle, kind: "Series", group: first.group, isKids: first.isKids,
       artworkUrl: episodes.find((e) => e.artworkUrl)?.artworkUrl ?? "", favorite: episodes.every((e) => e.favorite), episodes,
-    }));
+    });
+    // Cards are made afresh on every filter; the show's sort key is kept on its first episode.
+    card._orderKey = first._cardKey ??= makeOrderKey(card.name); card._orderName = card.name;
+    out.push(card);
   }
   return out;
 }
@@ -134,6 +142,45 @@ export function inView(item, view) {
   if (view === "Kids") return item.isKids;
   if (view === "Favorites") return item.favorite;
   return !item.isKids && item.kind === view;
+}
+
+// ---- A to Z ---------------------------------------------------------------------------------------------
+// Alphabetical library order. Case, accents, a leading "The" and a channel tag such as "US:" or "[UK]" are
+// ignored; titles that start with a digit or a non-Latin letter come first, under "#".
+export const LETTERS = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const SORT_TAG = /^\s*(?:\[[A-Z]{2,3}\]|\|[A-Z]{2,3}\||[A-Z]{2,3}\s*[|:])\s*/;
+const MARKS = /\p{Mn}/gu, LEADING = /^[^\p{L}\p{N}]+/u, PLAIN = /^[\x00-\x7f]*$/;
+export function sortKey(name) {
+  let text = name.replace(SORT_TAG, "");
+  if (!PLAIN.test(text)) text = text.normalize("NFD").replace(MARKS, "");
+  text = text.replace(LEADING, "").toUpperCase();
+  return text.startsWith("THE ") && text.length > 4 ? text.slice(4).trimStart() : text;
+}
+// One string that orders "#" titles first, then by sort key (titles with the same key go by their full name).
+function makeOrderKey(name) {
+  const key = sortKey(name);
+  return (key.length > 0 && key[0] >= "A" && key[0] <= "Z" ? "1" : "0") + key;
+}
+function compareOrder(a, b) {
+  const x = orderKey(a), y = orderKey(b);
+  if (x !== y) return x < y ? -1 : 1;
+  return a.name === b.name ? 0 : a.name.toUpperCase() < b.name.toUpperCase() ? -1 : 1;
+}
+function orderKey(item) {
+  if (item._orderName !== item.name) { item._orderKey = makeOrderKey(item.name); item._orderName = item.name; }
+  return item._orderKey;
+}
+/** "#" or "A" to "Z": the letter an item is listed under. */
+export function letterOf(item) { const key = orderKey(item); return key[0] === "1" ? key[1] : "#"; }
+/**
+ * A to Z copy of the items. Playlists can hold hundreds of thousands of entries, so the library is sorted once
+ * when it loads; a filtered view of it is then already in order, which this checks in one pass instead of sorting.
+ */
+export function order(items) {
+  const list = items.slice();
+  for (let i = 1; i < list.length; i++)
+    if (compareOrder(list[i - 1], list[i]) > 0) { list.sort(compareOrder); break; }
+  return list;
 }
 
 // ---- Movies ---------------------------------------------------------------------------------------------

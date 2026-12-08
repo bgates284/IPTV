@@ -9,9 +9,11 @@ import { GAMES, GameRunner, best, drawPreview, submit } from "./games.js";
 import { openSettings, openThemes } from "./dialogs.js";
 import * as dirs from "./directories.js";
 import * as theme from "./theme.js";
-import { fetchJson, fetchText, hasServer, imageUrl } from "./net.js";
+import { canImportDesktop, fetchJson, fetchText, hasServer, imageUrl } from "./net.js";
 import { load, loadSettings, save, saveSettings } from "./store.js";
 import { importDesktop, importOnFirstRun } from "./desktop-import.js";
+import { loadLanguages } from "./languages.js";
+import { normalize as normalizeTitle, isTelevision } from "./people.js";
 
 const $ = (id) => document.getElementById(id);
 const NAV = [["Live TV", "◉"], ["Movies", "▶"], ["Series", "▤"], ["Radio", "♫"], ["Music", "♪"], ["Kids", "☺"], ["Favorites", "★"], ["YouTube", "▷"], ["Games", "◆"], ["Settings", "⚙"]];
@@ -19,6 +21,8 @@ const SHELF_ALL = "All", SHELF_RECENT = "Recently watched", SHELF_FAVORITES = "F
 const FAV_ALL = "All", FAV_MOVIES = "Movies", FAV_SHOWS = "Shows", FAV_LIVE = "Live & Radio";
 const PHONE_MORE = ["Kids", "YouTube", "Games", "Settings"]; // behind "More" on phones
 const RADIO_DEFAULT_COUNTRY = "The United States Of America"; // Radio Browser's name for the US
+// Live TV language filter: languages come from the iptv-org database (see languages.js).
+const ALL_LANGUAGES = "All languages", UNKNOWN_LANGUAGE = "Unknown language";
 
 // ---- State ----------------------------------------------------------------------------------------------
 let settings = loadSettings();
@@ -31,6 +35,11 @@ let radioPopular = [], radioFavorites = dirs.loadRadioFavorites(), radioResults 
 let radioLoaded = false, radioLoading = false, radioCountryDefault = false, radioRequest = null;
 let current = null, endedRecorded = false, nextHistorySave = 0, loadVersion = 0, server = false;
 const lifetime = new AbortController();
+let languageIndex = null;
+// Details pages opened from one another (a film, then an actor, then another of their films) stack up, so Back
+// returns along the same path. A page is { card } for a movie or series, or { person } for an actor.
+const detailsHistory = [];
+let currentDetails = null;
 
 // ---- Components -----------------------------------------------------------------------------------------
 theme.apply(theme.find(settings.themeName, settings.customThemes));
@@ -40,11 +49,14 @@ const grid = new CardGrid($("grid"), {
   onFavorite: (item, byTouch) => { toggleFavorite(item); if (byTouch && item.kind !== "Folder") toast(item.favorite ? `★  Added ${item.name} to Favorites` : `Removed ${item.name} from Favorites`); },
 });
 const categories = new Picker($("categories"), { onChange: () => applyFilters() });
+const languages = new Picker($("languages"), { onChange: () => { settings.liveLanguage = languages.selected === ALL_LANGUAGES ? "" : languages.selected; persist(); applyFilters(); } });
+languages.setChoices([], ALL_LANGUAGES);
 const player = new Player($("video"), { audio: $("radio-audio"), onChange: () => updatePlaybackUI() });
 const visuals = new Visualizer($("visuals"), $("radio-audio"));
 const details = new Details($("details"), {
   history, settings: () => settings,
-  onBack: closeDetails, onPlay: (item) => startPlayback(item, 0), onResume: startPlayback, onFavorite: toggleFavorite,
+  onBack: detailsBack, onPlay: (item) => startPlayback(item, 0), onResume: startPlayback, onFavorite: toggleFavorite,
+  onPerson: (person) => openDetails({ person }), onOpen: (card) => openDetails({ card }), findInLibrary,
 });
 const games = new GameRunner($("game-canvas"));
 let pageGame = null; // a game shown in #game-frame (one with a page of its own) while it is open
@@ -116,6 +128,7 @@ function updateShelfHeader() {
   if (shelvesVisible()) for (const [name, label] of toggleDefs.shelves) add(label, name === shelf, () => { shelf = name; updateShelfHeader(); applyFilters(); grid.el.focus(); });
   if (view === "Favorites") for (const [name, label] of toggleDefs.favorites) add(label, name === favoriteKind, () => { favoriteKind = name; updateShelfHeader(); applyFilters(); grid.el.focus(); });
   if (view === "Live TV" && inNews) add("‹  Live TV", false, exitNews);
+  $("languages").hidden = !(view === "Live TV" && !inNews && languageIndex);
 
   if (view === "Live TV" && inNews) grid.emptyMessage = newsLoading ? "Loading news channels…" : "No news channels match. Try another name or country.";
   else if (view === "Radio") grid.emptyMessage = radioLoading ? "Loading radio stations…" : search.value.trim() ? "No stations found. Try a station name, a genre such as jazz, or a city." : "Radio stations are unavailable right now. Check your connection and open Radio again.";
@@ -133,13 +146,14 @@ function updateShelfHeader() {
 // ---- Library filtering ----------------------------------------------------------------------------------
 function applyFilters(keepScroll = false) {
   grid.posterMode = view === "Movies" || view === "Series" || (view === "Favorites" && (favoriteKind === FAV_MOVIES || favoriteKind === FAV_SHOWS));
-  grid.server = server;
+  grid.server = server; grid.alphabetical = false;
   if (view === "Radio") return applyRadioFilters(keepScroll);
   if (view === "Live TV" && inNews) return applyNewsFilters(keepScroll);
   if (view === "YouTube" || view === "Games" || view === "Music") return;
   const seen = new Set();
   const source = view === "Favorites" ? [...channels, ...radioFavorites, ...newsChannels].filter((c) => !seen.has(c.url) && seen.add(c.url)) : [...channels, ...radioFavorites];
   let items = source.filter((c) => catalog.inView(c, view));
+  if (view === "Live TV" && languageIndex) items = filterByLanguage(items);
   if (view === "Favorites" && favoriteKind !== FAV_ALL)
     items = items.filter((c) => favoriteKind === FAV_MOVIES ? c.kind === "Movies" : favoriteKind === FAV_SHOWS ? c.kind === "Series" : c.kind === "Live TV" || c.kind === "Radio");
   categories.setCategories(items.map((c) => c.group));
@@ -149,15 +163,46 @@ function applyFilters(keepScroll = false) {
   const watched = new Map();
   for (const card of cards) { const at = annotateProgress(card); if (at) watched.set(card, at); }
   const last = (c) => watched.get(c) ?? 0;
-  let shown = !shelvesVisible() || shelf === SHELF_ALL ? stableSort(cards, (a, b) => (b.episodes ? last(b) : 0) - (a.episodes ? last(a) : 0))
+  // Live TV, Movies, Series and Kids list A to Z (with the letter rail beside the list); Recently watched stays
+  // newest first.
+  const alphabetical = (view === "Live TV" || view === "Movies" || view === "Series" || view === "Kids") && !(shelvesVisible() && shelf === SHELF_RECENT);
+  let shown = !shelvesVisible() || shelf === SHELF_ALL ? (alphabetical ? cards : stableSort(cards, (a, b) => (b.episodes ? last(b) : 0) - (a.episodes ? last(a) : 0)))
     : shelf === SHELF_RECENT ? cards.filter((c) => watched.has(c)).sort((a, b) => last(b) - last(a))
       : cards.filter((c) => c.favorite || c.episodes?.some((e) => e.favorite));
   if (view === "Live TV") {
     // The News folder leads Live TV; a search also finds news channels by name.
     if (text) { const urls = new Set(cards.map((c) => c.url)); shown = shown.concat(newsChannels.filter((c) => !urls.has(c.url) && c.name.toLowerCase().includes(text.toLowerCase()))); }
-    if (category === "All categories" && (!text || "news".includes(text.toLowerCase()))) { newsFolder.group = `${newsChannels.length.toLocaleString()} free live news channels`; shown = [newsFolder, ...shown]; }
-  }
+    shown = catalog.order(shown);
+    if (category === "All categories" && languages.selected === ALL_LANGUAGES && (!text || "news".includes(text.toLowerCase()))) { newsFolder.group = `${newsChannels.length.toLocaleString()} free live news channels`; shown = [newsFolder, ...shown]; }
+  } else if (alphabetical) shown = catalog.order(shown);
+  grid.alphabetical = alphabetical;
   grid.setItems(shown, keepScroll);
+}
+// Lists the languages present in Live TV (A to Z, with a search box), then keeps the channels in the chosen one.
+// The choice is remembered.
+function filterByLanguage(items) {
+  const present = new Map(); let unknown = false;
+  for (const c of items) { if (!c.languages.length) unknown = true; else for (const l of c.languages) if (!present.has(l.toLowerCase())) present.set(l.toLowerCase(), l); }
+  const list = [...present.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  if (unknown) list.push(UNKNOWN_LANGUAGE);
+  languages.setChoices(list, ALL_LANGUAGES);
+  if (settings.liveLanguage && languages.selected === ALL_LANGUAGES) languages.selectChoice(settings.liveLanguage);
+  const chosen = languages.selected;
+  if (chosen === ALL_LANGUAGES) return items;
+  if (chosen === UNKNOWN_LANGUAGE) return items.filter((c) => !c.languages.length);
+  const wanted = chosen.toLowerCase();
+  return items.filter((c) => c.languages.some((l) => l.toLowerCase() === wanted));
+}
+// The language tables load once at start (from this browser's copy when it is recent); Live TV then shows the
+// language picker.
+async function loadLanguageIndex() {
+  try {
+    const index = await loadLanguages(lifetime.signal);
+    index.assign(channels); index.assign(newsChannels);
+    languageIndex = index;
+    updateShelfHeader();
+    if (view === "Live TV" && !$("library-view").hidden) applyFilters(true);
+  } catch { /* no language picker this time */ }
 }
 const stableSort = (list, cmp) => list.map((v, i) => [v, i]).sort((a, b) => cmp(a[0], b[0]) || a[1] - b[1]).map(([v]) => v);
 
@@ -187,12 +232,48 @@ function selectCard(card) {
     if (target.item) { startPlayback(target.item, target.position); return; }
   }
   if (card.kind === "Folder") { enterNews(); return; }
-  if (card.kind === "Movies") { details.showMovie(card); showDetails(); return; }
-  if (card.episodes) { details.showSeries(card); showDetails(); return; }
+  if (card.kind === "Movies" || card.episodes) { detailsHistory.length = 0; currentDetails = null; openDetails({ card }); return; }
   startPlayback(card, 0);
 }
-function showDetails() { details.server = server; $("library-view").hidden = true; pushLayer("details"); }
+// Opens a movie, series or person page; push false is for going back to one.
+function openDetails(page, push = true) {
+  if (push && currentDetails) detailsHistory.push(currentDetails);
+  currentDetails = page;
+  const nested = detailsHistory.length > 0;
+  details.server = server;
+  if (page.person) details.showPerson(page.person);
+  else if (page.card.kind === "Movies") details.showMovie(page.card, { nested });
+  else details.showSeries(page.card, { nested });
+  $("library-view").hidden = true;
+  if (!layers.includes("details")) pushLayer("details");
+  details.root.querySelector("button")?.focus();
+}
+function detailsBack() {
+  if (detailsHistory.length) openDetails(detailsHistory.pop(), false);
+  else closeDetails();
+}
+// Playlist titles matching an actor's role: films by title (and year when both have one), series by show name.
+let libraryIndex = null;
+function findInLibrary(credit) {
+  const title = (name) => normalizeTitle(catalog.movieLookup(name).title);
+  if (libraryIndex?.source !== channels) {
+    const movies = new Map(), shows = new Map();
+    for (const c of channels) if (c.kind === "Movies") { const k = title(c.name); const list = movies.get(k); if (list) list.push(c); else movies.set(k, [c]); }
+    for (const card of catalog.cards(channels.filter((c) => c.kind === "Series"), "")) { const k = title(card.name); if (!shows.has(k)) shows.set(k, card); }
+    libraryIndex = { source: channels, movies, shows };
+  }
+  const key = normalizeTitle(credit.title);
+  if (!key) return null;
+  if (isTelevision(credit)) return libraryIndex.shows.get(key) ?? null;
+  const found = libraryIndex.movies.get(key);
+  if (!found) return null;
+  const year = (movie) => { const y = parseInt(catalog.movieLookup(movie.name).year, 10); return Number.isFinite(y) ? y : null; };
+  // A remake shares the title: when both years are known they must agree.
+  return found.find((m) => credit.year != null && year(m) != null && Math.abs(year(m) - credit.year) <= 1)
+    ?? found.find((m) => credit.year == null || year(m) == null) ?? null;
+}
 function closeDetails() {
+  detailsHistory.length = 0; currentDetails = null;
   if (!details.visible) return;
   closeLayer("details");
   details.hide();
@@ -472,9 +553,12 @@ async function loadPlaylists() {
     try {
       const text = await fetchText(settings.playlists[order[n]], { signal: lifetime.signal, timeout: 60000 });
       if (version !== loadVersion) return;
-      for (const c of catalog.parsePlaylist(text)) if (!seen.has(c.url)) { seen.add(c.url); c.favorite = isFavorite(c); merged.push(c); }
+      const added = [];
+      for (const c of catalog.parsePlaylist(text)) if (!seen.has(c.url)) { seen.add(c.url); c.favorite = isFavorite(c); merged.push(c); added.push(c); }
+      languageIndex?.assign(added);
       if (loaded++ === 0) closeDetails();
-      channels = merged.slice();
+      // Sorted A to Z once here, so the alphabetical views don't have to sort on every switch.
+      channels = catalog.order(merged);
       updateShelfHeader(); applyFilters(n > 0); // later playlists refresh the cards without jumping back to the top
     } catch { if (version !== loadVersion) return; failed++; }
   }
@@ -489,11 +573,14 @@ async function loadPlaylists() {
 }
 
 async function showSettings() {
-  const updated = await openSettings(settings, server ? async () => {
-    captureProgress();
-    if (await importDesktop().catch(() => false)) reloadAfterImport();
-    else toast("No desktop STREAM data was found on this computer.");
-  } : null);
+  const updated = await openSettings(settings, {
+    openThemes: () => openThemes(settings, persist),
+    importDesktop: server && canImportDesktop() ? async () => {
+      captureProgress();
+      if (await importDesktop().catch(() => false)) reloadAfterImport();
+      else toast("No desktop STREAM data was found on this computer.");
+    } : null,
+  });
   if (!updated) return;
   settings = updated; persist();
   await loadPlaylists();
@@ -628,13 +715,16 @@ addEventListener("popstate", () => {
   const name = layers.pop();
   if (!name) return;
   handlingPop = true;
+  let reopen = false;
   try {
     if (name === "player") showLibrary();
     else if (name === "episodes") details.closeEpisodes();
-    else if (name === "details") closeDetails();
+    // Back from a page that was opened from another details page returns to that one.
+    else if (name === "details") { reopen = detailsHistory.length > 0; detailsBack(); }
     else if (name === "game") showGamesMenu();
     else if (name === "news") exitNews();
   } finally { handlingPop = false; }
+  if (reopen) pushLayer("details");
 });
 details.onEpisodes = (open) => open ? pushLayer("episodes") : closeLayer("episodes");
 
@@ -670,7 +760,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || typing && e.target !== search) return;
   if ((games.game || pageGame) && !$("game-view").hidden) { showGamesMenu(); return; }
   if (playing) { if (document.body.classList.contains("expanded")) setExpanded(false); return; }
-  if (details.visible) { details.episodesOpen ? details.closeEpisodes() : closeDetails(); return; }
+  if (details.visible) { details.episodesOpen ? details.closeEpisodes() : detailsBack(); return; }
   if (inNews && !$("library-view").hidden) exitNews();
 });
 
@@ -684,9 +774,12 @@ addEventListener("resize", updateResponsive);
 
 // ---- Start ----------------------------------------------------------------------------------------------
 switchView("Live TV");
+// The loading splash (in index.html) has covered the page until now.
+{ const splash = $("splash"); if (splash) { splash.classList.add("done"); setTimeout(() => splash.remove(), 450); } }
+loadLanguageIndex();
 hasServer().then(async (ok) => {
-  // First run in this browser: bring over the desktop app's playlists, favorites, history and OMDb key.
-  if (ok && await importOnFirstRun()) { reloadAfterImport(); return; }
+  // First run in this browser: bring over the desktop app's playlists, favorites, history and API keys.
+  if (ok && canImportDesktop() && await importOnFirstRun()) { reloadAfterImport(); return; }
   server = ok; grid.server = ok; player.server = ok;
   if (!ok) setStatus("Static mode: streams without cross-origin access may not play • run STREAM.Web for full playback");
   loadNews();

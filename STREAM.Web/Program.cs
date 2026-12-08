@@ -38,7 +38,8 @@ app.UseStaticFiles(new StaticFileOptions
     OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache"
 });
 
-app.MapGet("/api/health", () => Results.Json(new { ok = true, app = "STREAM", proxy = true }));
+// desktopImport: this server runs on the PC that has the desktop app's files, so the page may offer to import them.
+app.MapGet("/api/health", () => Results.Json(new { ok = true, app = "STREAM", proxy = true, desktopImport = true }));
 
 // Music: search, playlists and albums, the home screen's recommendations and "songs like this one" for the Music
 // page (wwwroot/music), which a page can't ask YouTube Music for itself. It is the desktop app's code (MusicCatalog).
@@ -137,7 +138,7 @@ app.MapGet("/api/probe", async (HttpContext ctx, IHttpClientFactory factory, str
     { return Results.Json(new { ok = false, status = 0, contentType = "", kind = "unknown" }); }
 });
 
-// Imports the desktop app's library (playlists, favorites, watch history, scores, themes) and its OMDb key
+// Imports the desktop app's library (playlists, favorites, watch history, scores, themes) and its OMDb and TMDb keys
 // from where the desktop app keeps them: %LOCALAPPDATA%/IPTVDashboard and Windows Credential Manager.
 // Nothing is copied into this project. Answered only for requests addressed to localhost, and without CORS
 // headers, so other sites can't read it.
@@ -161,6 +162,7 @@ app.MapGet("/api/desktop-import", (HttpContext ctx) =>
         games = Read(Path.Combine(folder, "games.json")),
         radioFavorites = Read(Path.Combine(folder, "radio", "radio-favorites.json")),
         omdbKey = OperatingSystem.IsWindows() ? CredentialStore.Read("STREAM.IPTV/OMDb") : "",
+        tmdbKey = OperatingSystem.IsWindows() ? CredentialStore.Read("STREAM.IPTV/TMDb") : "",
     });
 });
 

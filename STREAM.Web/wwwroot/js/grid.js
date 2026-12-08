@@ -1,23 +1,32 @@
 // Virtual card grid: thousands of channels, but only the visible rows exist in the DOM. Arrow keys move,
 // Enter plays, F favorites, right-click favorites; Left from the first column hands focus to the menu.
-import { cardSubtitle, cardTitle, initials } from "./catalog.js";
+// An A to Z list gets a letter rail beside it for jumping to a letter.
+import { LETTERS, cardSubtitle, cardTitle, initials, letterOf } from "./catalog.js";
 import { imageUrl } from "./net.js";
 
 export const DEFAULT_EMPTY = "Nothing to show here yet. Try another category or search, or add a playlist in Settings.";
 const META = 56, LONG_PRESS_MS = 500;
+// Live channels and radio stations have a star in the artwork's corner: click it to add or remove the favorite
+// without opening the channel.
+const hasStar = (item) => item.kind === "Live TV" || item.kind === "Radio";
 
 export class CardGrid {
   constructor(element, { onPlay, onFavorite, onLeftEdge }) {
     this.el = element; this.onPlay = onPlay; this.onFavorite = onFavorite; this.onLeftEdge = onLeftEdge;
     this.items = []; this.selected = 0; this.posterMode = false; this.emptyMessage = DEFAULT_EMPTY; this.server = false;
+    /** The items are in A to Z order: show the letter rail beside the list. */
+    this.alphabetical = false;
     this.inner = document.createElement("div"); this.inner.className = "grid-inner"; element.append(this.inner);
     this.empty = document.createElement("div"); this.empty.className = "grid-empty"; this.empty.hidden = true; element.append(this.empty);
     this.nodes = new Map(); this.layoutKey = "";
+    this.buildRail();
     element.addEventListener("scroll", () => this.schedule());
     new ResizeObserver(() => { this.layoutKey = ""; this.schedule(); }).observe(element);
     element.addEventListener("click", (e) => {
       if (this.suppressClick) { this.suppressClick = false; return; } // the click that ends a long press
-      const i = this.indexOf(e.target); if (i >= 0) { this.select(i, false); this.onPlay(this.items[i]); }
+      const i = this.indexOf(e.target); if (i < 0) return;
+      this.select(i, false);
+      if (e.target.closest(".star")) this.onFavorite(this.items[i]); else this.onPlay(this.items[i]);
     });
     element.addEventListener("contextmenu", (e) => {
       const i = this.indexOf(e.target); if (i < 0) return;
@@ -49,6 +58,7 @@ export class CardGrid {
     this.items = [...items];
     if (!keepScroll) { this.el.scrollTop = 0; this.selected = 0; }
     this.selected = Math.min(this.selected, Math.max(0, this.items.length - 1));
+    this.indexLetters();
     this.clearNodes(); this.layoutKey = ""; this.render();
   }
   /** Redraws cards in place (titles, favorites, progress) without moving the scroll position. */
@@ -85,6 +95,7 @@ export class CardGrid {
         if (!this.nodes.has(i)) { const node = this.build(i, m); node.style.transform = ""; node.style.left = c * (m.cardW + m.gap) + "px"; node.style.top = r * m.rowH + "px"; this.inner.append(node); this.nodes.set(i, node); }
       }
     for (const [i, node] of this.nodes) if (!wanted.has(i)) { node.remove(); this.nodes.delete(i); }
+    this.updateRail(rows * m.rowH, top, height);
   }
 
   build(i, m) {
@@ -110,7 +121,11 @@ export class CardGrid {
     const title = document.createElement("div"); title.className = "title"; title.textContent = cardTitle(item); title.title = item.name;
     const sub = document.createElement("div"); sub.className = "sub"; sub.textContent = cardSubtitle(item);
     meta.append(title, sub); card.append(meta);
-    if (item.favorite) card.append(Object.assign(document.createElement("div"), { className: "fav", textContent: "★" }));
+    if (hasStar(item)) {
+      const star = Object.assign(document.createElement("button"), { type: "button", className: "star" + (item.favorite ? " on" : ""), textContent: item.favorite ? "★" : "☆", tabIndex: -1 });
+      star.title = item.favorite ? "Remove from Favorites" : "Add to Favorites"; star.setAttribute("aria-label", star.title);
+      card.append(star);
+    } else if (item.favorite) card.append(Object.assign(document.createElement("div"), { className: "fav", textContent: "★" }));
     return card;
   }
 
@@ -141,18 +156,89 @@ export class CardGrid {
     else return;
     e.preventDefault();
   }
+
+  // ---- Letter rail ----------------------------------------------------------------------------------------
+  // "#" and A to Z beside the list. Click or drag along it to jump; letters with no titles are dimmed and the
+  // letter at the top of the view is highlighted.
+  buildRail() {
+    const wrap = document.createElement("div"); wrap.className = "grid-wrap";
+    this.el.before(wrap);
+    this.rail = document.createElement("div"); this.rail.className = "letter-rail"; this.rail.hidden = true;
+    this.rail.setAttribute("aria-label", "Jump to letter");
+    this.railLetters = [...LETTERS].map((letter) => Object.assign(document.createElement("span"), { textContent: letter }));
+    this.rail.append(...this.railLetters);
+    wrap.append(this.el, this.rail);
+    this.letterStart = new Array(LETTERS.length).fill(-1); this.currentLetter = -1;
+    let dragging = false, last = -1;
+    const at = (e) => {
+      const box = this.railLetters[0].getBoundingClientRect(), end = this.railLetters[LETTERS.length - 1].getBoundingClientRect();
+      const row = (end.bottom - box.top) / LETTERS.length;
+      return Math.max(0, Math.min(LETTERS.length - 1, Math.floor((e.clientY - box.top) / Math.max(1, row))));
+    };
+    const choose = (e) => { const rank = at(e); if (rank !== last) { last = rank; this.jumpToLetter(rank); } };
+    this.rail.addEventListener("pointerdown", (e) => { e.preventDefault(); dragging = true; last = -1; this.rail.setPointerCapture(e.pointerId); choose(e); });
+    this.rail.addEventListener("pointermove", (e) => { if (dragging) choose(e); });
+    const stop = () => { dragging = false; };
+    this.rail.addEventListener("pointerup", stop); this.rail.addEventListener("pointercancel", stop);
+    this.rail.addEventListener("wheel", (e) => { this.el.scrollTop += e.deltaY; }, { passive: true });
+  }
+  /** Where each letter's titles start, for the rail. */
+  indexLetters() {
+    this.letterStart.fill(-1);
+    if (!this.alphabetical) return;
+    for (let i = 0; i < this.items.length; i++) {
+      const item = this.items[i];
+      if (item.kind === "Folder") continue;
+      const rank = LETTERS.indexOf(letterOf(item));
+      if (this.letterStart[rank] < 0) this.letterStart[rank] = i;
+    }
+    this.railLetters.forEach((span, rank) => span.classList.toggle("none", this.letterStart[rank] < 0));
+  }
+  updateRail(contentHeight, top, height) {
+    // The rail needs room for its 27 letters and only helps when the list scrolls.
+    const show = this.alphabetical && height >= LETTERS.length * 12 && contentHeight > height;
+    if (this.rail.hidden === show) this.rail.hidden = !show; // the list's width changes, and it is laid out again
+    if (!show || !this.m) return;
+    let i = Math.floor(top / this.m.rowH) * this.m.columns;
+    if (this.items[i]?.kind === "Folder") i++;
+    const rank = this.items[i] ? LETTERS.indexOf(letterOf(this.items[i])) : -1;
+    if (rank === this.currentLetter) return;
+    this.railLetters[this.currentLetter]?.classList.remove("current");
+    this.currentLetter = rank;
+    this.railLetters[rank]?.classList.add("current");
+  }
+  /** Scrolls to the first card under the letter (or the next letter that has any) and selects it for the arrow keys. */
+  jumpToLetter(rank) {
+    if (!this.m) return;
+    let index = -1;
+    for (let r = rank; r < LETTERS.length && index < 0; r++) index = this.letterStart[r];
+    if (index < 0) return;
+    this.select(index, false);
+    this.el.scrollTop = Math.floor(index / this.m.columns) * this.m.rowH;
+    this.render();
+    this.select(index, false);
+  }
 }
 
-// Rounded popup list of choices; arrow keys, Enter and Escape. "All categories" (or the given default) first.
+// A rounded drop-down list of choices; arrow keys, Enter and Escape. "All categories" (or the given default) comes
+// first. Longer lists get a search box at the top that filters the choices as you type; the first choice always
+// stays, so the filter can be cleared in one click.
+const SEARCH_FROM = 9; // lists this long or longer get the search box
 export class Picker {
   constructor(element, { onChange, align = "right" } = {}) {
     this.el = element; this.onChange = onChange; this.choices = []; this.allLabel = "All categories"; this.selected = this.allLabel;
     this.button = document.createElement("button"); this.button.className = "btn"; this.button.type = "button";
     this.label = document.createElement("span"); this.button.append(this.label, Object.assign(document.createElement("b"), { textContent: "▾" }));
     this.pop = document.createElement("div"); this.pop.className = "picker-pop" + (align === "left" ? " left" : ""); this.pop.hidden = true; this.pop.tabIndex = -1;
+    this.filter = Object.assign(document.createElement("input"), { type: "search", className: "picker-search", placeholder: "Search…", autocomplete: "off", spellcheck: false });
+    this.filter.setAttribute("aria-label", "Search the list");
+    this.filter.addEventListener("input", () => this.fill(this.filter.value));
+    this.options = document.createElement("section");
+    this.pop.append(this.filter, this.options);
+    this.shown = [];
     element.append(this.button, this.pop);
     this.button.addEventListener("click", () => this.pop.hidden ? this.open() : this.close());
-    this.pop.addEventListener("click", (e) => { const d = e.target.closest("div[data-i]"); if (d) this.choose(this.list[Number(d.dataset.i)]); });
+    this.options.addEventListener("click", (e) => { const d = e.target.closest("div[data-i]"); if (d) this.choose(this.shown[Number(d.dataset.i)]); });
     this.pop.addEventListener("keydown", (e) => this.key(e));
     document.addEventListener("pointerdown", (e) => { if (!element.contains(e.target)) this.close(); });
     this.update();
@@ -173,26 +259,40 @@ export class Picker {
   update() { this.label.textContent = this.selected; this.button.title = this.selected; }
   choose(value) { this.close(); this.button.focus(); if (value !== this.selected) { this.selected = value; this.update(); this.onChange?.(value); } }
   open() {
-    this.focus = Math.max(0, this.list.indexOf(this.selected));
-    this.pop.replaceChildren(...this.list.map((c, i) => {
+    const searchable = this.list.length >= SEARCH_FROM;
+    this.filter.hidden = !searchable; this.filter.value = "";
+    this.fill("");
+    this.pop.hidden = false; (searchable ? this.filter : this.pop).focus();
+    this.options.children[this.focus]?.scrollIntoView({ block: "nearest" });
+  }
+  // The first choice stays at the top; the others are those containing the search text.
+  fill(text) {
+    const q = text.trim().toLowerCase();
+    this.shown = q ? [this.allLabel, ...this.choices.filter((c) => c.toLowerCase().includes(q))] : this.list;
+    // With a search typed, Enter takes the best match rather than the "All …" choice above it.
+    this.focus = q ? Math.min(1, this.shown.length - 1) : Math.max(0, this.shown.indexOf(this.selected));
+    this.options.replaceChildren(...this.shown.map((c, i) => {
       const d = document.createElement("div");
       d.textContent = c; d.title = c; d.dataset.i = i;
       d.className = (c === this.selected ? "selected" : "") + (i === this.focus ? " focus" : "");
       return d;
     }));
-    this.pop.hidden = false; this.pop.focus();
-    this.pop.children[this.focus]?.scrollIntoView({ block: "nearest" });
   }
   close() { this.pop.hidden = true; }
   key(e) {
-    const n = this.list.length;
+    const n = this.shown.length;
     if (e.key === "Escape") { this.close(); this.button.focus(); }
-    else if (e.key === "Enter") this.choose(this.list[this.focus]);
+    else if (e.key === "Enter") this.choose(this.shown[this.focus]);
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      this.pop.children[this.focus]?.classList.remove("focus");
+      this.options.children[this.focus]?.classList.remove("focus");
       this.focus = (this.focus + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
-      this.pop.children[this.focus]?.classList.add("focus"); this.pop.children[this.focus]?.scrollIntoView({ block: "nearest" });
-    } else return;
+      this.options.children[this.focus]?.classList.add("focus"); this.options.children[this.focus]?.scrollIntoView({ block: "nearest" });
+    } else {
+      // Typing while the list has focus goes to the search box.
+      if (!this.filter.hidden && e.target !== this.filter && e.key.length === 1 && !e.ctrlKey && !e.metaKey) this.filter.focus();
+      e.stopPropagation(); // the page's own shortcuts (Space pauses, F favorites) don't apply in here
+      return;
+    }
     e.preventDefault(); e.stopPropagation();
   }
 }

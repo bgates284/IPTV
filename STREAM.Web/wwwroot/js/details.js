@@ -1,22 +1,25 @@
 // Series and movie details pages (SeriesBrowser / MovieBrowser / TitleOverview in the desktop app):
 // poster and key facts on the left; title, description, cast and watch buttons on the right.
-// Series also have an episode table filtered by season.
-import { formatTime, initials, isExactMovieMatch, normalize, resolveSeries, resumeTarget, seasonLabel, firstEpisode } from "./catalog.js";
+// Series also have an episode table filtered by season. A wide banner image, when there is one, lies across the
+// top and fades behind the poster and title. Cast cards open the actor's page (PersonBrowser): their roles,
+// newest first, with the titles that are in the playlist marked and opening their own page.
+import { formatTime, initials, isExactMovieMatch, movieLookup, normalize, resolveSeries, resumeTarget, seasonLabel, firstEpisode } from "./catalog.js";
 import { Picker } from "./grid.js";
 import { imageUrl } from "./net.js";
 import * as meta from "./metadata.js";
+import * as people from "./people.js";
 
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children.filter((c) => c != null)); return e; };
 const button = (text, onClick, cls = "btn") => { const b = el("button", { className: cls, type: "button", textContent: text }); b.addEventListener("click", onClick); return b; };
 const year = (date) => (date ?? "").slice(0, 4);
 
 export class Details {
-  constructor(root, { history, settings, onBack, onPlay, onResume, onFavorite }) {
-    Object.assign(this, { root, history, settings, onBack, onPlay, onResume, onFavorite });
+  constructor(root, { history, settings, onBack, onPlay, onResume, onFavorite, onPerson, onOpen, findInLibrary }) {
+    Object.assign(this, { root, history, settings, onBack, onPlay, onResume, onFavorite, onPerson, onOpen, findInLibrary });
     this.server = false; this.version = 0; this.item = null; this.mode = null;
   }
   get visible() { return !this.root.hidden; }
-  hide() { this.cancel(); this.root.hidden = true; this.root.replaceChildren(); this.item = null; this.mode = null; this.episodesPage = null; this.table = null; }
+  hide() { this.cancel(); this.root.hidden = true; this.root.replaceChildren(); this.root.classList.remove("has-banner"); this.item = null; this.person = null; this.mode = null; this.episodesPage = null; this.table = null; }
   cancel() { this.version++; this.abort?.abort(); this.abort = new AbortController(); this.observer?.disconnect(); }
   img(url) { return imageUrl(url, this.server); }
 
@@ -35,8 +38,33 @@ export class Details {
       el("div", { className: "column" }, this.poster, this.facts),
       el("div", { className: "copy" }, this.title, this.description, this.cast, this.actions, this.attribution));
     this.status = el("div", { className: "details-status" });
-    this.root.replaceChildren(this.header, this.overview, this.status);
+    this.banner = el("div", { className: "details-banner", hidden: true });
+    this.root.classList.remove("has-banner"); this.bannerUrl = "";
+    this.root.replaceChildren(this.banner, this.header, this.overview, this.status);
     this.root.hidden = false;
+  }
+  // A second, wide image (not the poster) across the top of the page. Its lower part lies behind the poster and
+  // title and fades into the page. It takes no room, and changes nothing, until one has loaded.
+  setBanner(url) {
+    url = (url || "").replace("/medium_landscape/", "/original_untouched/"); // TVmaze: older copies kept the medium size
+    if (url === this.bannerUrl) return;
+    this.bannerUrl = url;
+    const banner = this.banner, clear = () => { banner.hidden = true; banner.style.backgroundImage = ""; this.root.classList.remove("has-banner"); };
+    if (!url) { clear(); return; }
+    const img = new Image(); img.referrerPolicy = "no-referrer";
+    img.onload = () => {
+      if (this.bannerUrl !== url || this.banner !== banner) return;
+      banner.style.backgroundImage = `url("${img.src.replace(/"/g, "%22")}")`;
+      banner.hidden = false; this.root.classList.add("has-banner");
+    };
+    img.onerror = () => { if (this.bannerUrl === url && this.banner === banner) clear(); };
+    img.src = this.img(url);
+  }
+  // Movies (and series TVmaze has no background for) get a TMDb backdrop, with the optional free TMDb key.
+  async loadBanner(imdbId, title, year, series, version, signal) {
+    if (!meta.tmdbConfigured()) return;
+    try { const url = await meta.tmdbBackdrop(imdbId, title, year, series, signal); if (version === this.version) this.setBanner(url); }
+    catch (e) { if (version === this.version && !signal.aborted && e.message?.startsWith("The TMDb key")) this.status.textContent ||= e.message; }
   }
   setPoster(url, label) {
     const fallback = () => this.poster.replaceChildren(label);
@@ -51,9 +79,15 @@ export class Details {
     const version = this.version;
     this.cast.replaceChildren(...members.slice(0, 40).map((m) => {
       const photo = el("div", { className: "photo", textContent: initials(m.name) });
-      const set = (url) => { if (!url) return; const img = el("img", { alt: "", referrerPolicy: "no-referrer", loading: "lazy" }); img.onerror = () => img.remove(); img.src = this.img(url); photo.replaceChildren(img); };
+      const set = (url) => { if (!url) return; m.photo = url; const img = el("img", { alt: "", referrerPolicy: "no-referrer", loading: "lazy" }); img.onerror = () => img.remove(); img.src = this.img(url); photo.replaceChildren(img); };
       if (m.photo) set(m.photo); else m.lookup = set;
-      return el("div", { className: "cast-member", title: m.character ? `${m.name} as ${m.character}` : m.name }, photo, el("div", { textContent: m.name }), m.character ? el("div", { className: "character", textContent: m.character }) : null);
+      // A cast card opens that person's other roles.
+      const card = el("div", { className: "cast-member", tabIndex: 0, title: (m.character ? `${m.name} as ${m.character}` : m.name) + " · see their roles" }, photo, el("div", { textContent: m.name }), m.character ? el("div", { className: "character", textContent: m.character }) : null);
+      const open = () => this.onPerson?.({ name: m.name, character: m.character ?? "", photo: m.photo ?? "" });
+      card.setAttribute("role", "button");
+      card.addEventListener("click", open);
+      card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); open(); } });
+      return card;
     }));
     // Headshots for names without one (OMDb lists names only), looked up one at a time.
     (async () => {
@@ -72,11 +106,11 @@ export class Details {
   }
 
   // ---- Movies ---------------------------------------------------------------------------------------------
-  showMovie(movie) {
-    this.mode = "movie"; this.item = movie; this.posterFallback = movie.artworkUrl;
+  showMovie(movie, { nested = false } = {}) {
+    this.mode = "movie"; this.item = movie; this.person = null; this.posterFallback = movie.artworkUrl;
     this.matchPicker = new Picker(el("div", { className: "picker" }), { onChange: (label) => this.chooseMovie(label) });
     this.matchPicker.el.hidden = true;
-    this.build([button("‹  Library", () => this.onBack()), button("Match movie", () => this.loadMovie(true)), el("div", { className: "grow" }), this.matchPicker.el]);
+    this.build([button(nested ? "‹  Back" : "‹  Library", () => this.onBack()), button("Match movie", () => this.loadMovie(true)), el("div", { className: "grow" }), this.matchPicker.el]);
     this.favorite = button("", () => { this.onFavorite(this.item); this.refreshFavorite(); });
     this.resume = button("▶  Resume", () => { const t = resumeTarget(this.item, this.history.get(this.item)); if (t.item) this.onResume(t.item, t.position); });
     this.watch = button("▶  Watch movie", () => this.onPlay(this.item));
@@ -89,7 +123,9 @@ export class Details {
     this.cancel(); const version = this.version, signal = this.abort.signal, movie = this.item;
     if (!meta.omdbConfigured()) {
       this.description.textContent = "No movie description is available yet.\n\nYou can watch this movie or add it to Favorites. A free OMDb key in Settings enables descriptions, cast, ratings, and other movie information.";
-      this.status.textContent = "Playlist artwork and playback are available."; return;
+      this.status.textContent = "Playlist artwork and playback are available.";
+      // Without OMDb there is no IMDb id; the playlist title and year still find most banners.
+      const lookup = movieLookup(movie.name); this.loadBanner("", lookup.title, lookup.year, false, version, signal); return;
     }
     this.status.textContent = "Loading movie information…";
     try {
@@ -126,17 +162,18 @@ export class Details {
     this.setFacts([f("Genres").replaceAll(", ", "  ·  "), [f("Certificate"), f("Runtime")].filter(Boolean).join("  ·  "), f("Released"), rating ? "★  " + rating : ""]);
     this.showCast(r.castMembers);
     if (r.poster) this.setPoster(r.poster, "MOVIE");
+    this.loadBanner(id, r.name, (r.year ?? "").slice(0, 4), false, version, signal);
     this.setAttribution("OMDb", `https://www.imdb.com/title/${id}/`);
     this.status.textContent = "";
   }
 
   // ---- Series ---------------------------------------------------------------------------------------------
-  showSeries(series) {
-    this.mode = "series"; this.item = series; this.posterFallback = series.artworkUrl; this.metadata = null; this.attempted = new Set();
+  showSeries(series, { nested = false } = {}) {
+    this.mode = "series"; this.item = series; this.person = null; this.posterFallback = series.artworkUrl; this.metadata = null; this.attempted = new Set();
     this.matchPicker = new Picker(el("div", { className: "picker" }), { onChange: (label) => this.chooseSeries(label) });
     this.matchPicker.el.hidden = true;
     this.favorite = button("", () => { this.onFavorite(this.item); this.refreshFavorite(); });
-    this.build([button("‹  All series", () => this.onBack()), button("Match show", () => this.findSeries(true)), this.favorite, el("div", { className: "grow" }), this.matchPicker.el]);
+    this.build([button(nested ? "‹  Back" : "‹  All series", () => this.onBack()), button("Match show", () => this.findSeries(true)), this.favorite, el("div", { className: "grow" }), this.matchPicker.el]);
     this.watch = button("▶  Watch from start", () => { const first = firstEpisode(this.item.episodes); if (first) this.onPlay(first); });
     this.resume = button("Resume", () => { const t = resolveSeries(this.item, this.history.get(this.item)); if (t.item) this.onResume(t.item, t.position); });
     this.actions.append(button("All episodes", () => this.showEpisodes()), this.watch, this.resume);
@@ -190,11 +227,70 @@ export class Details {
     this.setFacts([f("Genres").replaceAll(", ", "  ·  "), f("Network"), this.episodeCounts(), years, rating ? "★  " + rating : ""]);
     this.showCast(r.castMembers);
     if (r.poster) this.setPoster(r.poster, "SERIES");
+    // Banner: TVmaze's background art at full size, else TMDb's backdrop.
+    if (r.backdrop) this.setBanner(r.backdrop);
+    else { this.setBanner(""); this.loadBanner(r.imdbId ?? "", r.name, year(r.premiered), true, version, signal); }
     this.setAttribution(r.provider, r.sourceUrl);
     this.status.textContent = this.warning;
     if (this.table) this.fillTable();
   }
   noDetails(message) { this.status.textContent = message; if (!this.metadata) this.description.textContent = "No description available."; }
+
+  // ---- People ---------------------------------------------------------------------------------------------
+  /** An actor's roles, newest first. member: { name, character, photo } from a cast card. */
+  showPerson(member) {
+    this.cancel(); const version = this.version, signal = this.abort.signal;
+    this.mode = "person"; this.item = null; this.person = member; this.favorite = null; this.episodesPage = null; this.table = null;
+    this.root.classList.remove("has-banner");
+    let all = [], onlyLibrary = false;
+    const photo = el("div", { className: "person-photo", textContent: initials(member.name) });
+    const setPhoto = (url) => { if (!url) return; const img = el("img", { alt: "", referrerPolicy: "no-referrer" }); img.onerror = () => img.remove(); img.src = this.img(url); photo.replaceChildren(img); };
+    setPhoto(member.photo);
+    const summary = el("div", { className: "person-summary", textContent: member.character ? "as " + member.character : "" });
+    const list = el("div", { className: "roles", tabIndex: 0 });
+    const message = (text) => list.replaceChildren(el("div", { className: "roles-empty", textContent: text }));
+    const allRoles = button("All roles", () => { onlyLibrary = false; render(); }), libraryOnly = button("▶  In your library", () => { onlyLibrary = true; render(); });
+    const render = () => {
+      allRoles.classList.toggle("active", !onlyLibrary); libraryOnly.classList.toggle("active", onlyLibrary);
+      const count = all.filter((r) => r.card).length;
+      libraryOnly.textContent = count > 0 ? `▶  In your library (${count})` : "▶  In your library";
+      const rows = onlyLibrary ? all.filter((r) => r.card) : all;
+      if (!rows.length) { message(onlyLibrary ? `None of ${member.name}’s titles are in your playlist.` : `No roles were found for ${member.name}.`); return; }
+      list.replaceChildren(...rows.map(({ credit, card }) => {
+        const row = el("div", { className: "role" + (card ? " in-library" : "") },
+          el("div", { className: "role-year", textContent: credit.year ?? "—" }),
+          el("div", { className: "role-title" }, el("b", { textContent: (card ? "▶  " : "") + credit.title }), el("span", { textContent: credit.kind })),
+          el("div", { className: "role-character", textContent: credit.character ? "as " + credit.character : "" }));
+        if (card) {
+          row.tabIndex = 0; row.title = "In your library: open its page"; row.setAttribute("role", "button");
+          row.addEventListener("click", () => this.onOpen?.(card));
+          row.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); this.onOpen?.(card); } });
+        }
+        return row;
+      }));
+    };
+    this.status = el("div", { className: "details-status" });
+    this.root.replaceChildren(
+      el("div", { className: "details-header" }, button("‹  Back", () => this.onBack())),
+      el("div", { className: "person-header" }, photo, el("div", { className: "person-text" }, el("h2", { textContent: member.name }), summary, el("div", { className: "person-filters" }, allRoles, libraryOnly))),
+      list, this.status);
+    this.root.hidden = false;
+    message(`Finding ${member.name}’s roles…`);
+    (async () => {
+      try {
+        const result = await people.credits(member.name, signal);
+        if (version !== this.version) return;
+        all = result.credits.map((credit) => ({ credit, card: this.findInLibrary?.(credit) ?? null }));
+        const inLibrary = all.filter((r) => r.card).length;
+        summary.textContent = [result.bornYear ? "Born " + result.bornYear : "", all.length === 1 ? "1 role" : `${all.length} roles`, inLibrary > 0 ? `${inLibrary} in your library` : "none in your library"].filter(Boolean).join("  ·  ");
+        if (!member.photo) setPhoto(result.photo);
+        render();
+      } catch {
+        if (version !== this.version || signal.aborted) return;
+        message("Roles couldn’t be loaded right now. Check your connection and try again.");
+      }
+    })();
+  }
 
   refreshFavorite() {
     if (!this.favorite || !this.item) return;

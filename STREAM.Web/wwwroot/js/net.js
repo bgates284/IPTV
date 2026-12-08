@@ -1,10 +1,14 @@
 // Fetch helpers. When the page is served by STREAM.Web, /api/proxy can fetch anything the browser's
 // cross-origin rules would block; without it (plain static hosting) requests go direct only.
-let serverPromise = null;
+let serverPromise = null, features = null;
 export function hasServer() {
-  serverPromise ??= fetch("api/health", { cache: "no-store" }).then((r) => r.ok).catch(() => false);
+  serverPromise ??= fetch("api/health", { cache: "no-store" })
+    .then(async (r) => { if (!r.ok) return false; try { features = await r.json(); } catch { features = null; } return true; })
+    .catch(() => false);
   return serverPromise;
 }
+/** Only STREAM.Web running on your own PC can read the desktop app's files; a hosted copy says nothing here. */
+export const canImportDesktop = () => features?.desktopImport === true;
 export const proxyUrl = (url, hls = false) => `api/proxy?${hls ? "hls=1&" : ""}url=${encodeURIComponent(url)}`;
 
 function withTimeout(ms, signal) {

@@ -1,7 +1,8 @@
-// Settings (playlists, metadata source, OMDb key) and Themes dialogs.
+// Settings ("Playlists & metadata": playlists, metadata source, OMDb and TMDb keys) and Themes dialogs.
+// The settings dialog follows SettingsForm in the desktop app.
 import * as theme from "./theme.js";
-import { omdbKey, setOmdbKey } from "./metadata.js";
-import { DEFAULT_PLAYLIST } from "./store.js";
+import { omdbKey, setOmdbKey, setTmdbKey, tmdbKey } from "./metadata.js";
+import { Picker } from "./grid.js";
 
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children.filter((c) => c != null)); return e; };
 const button = (text, onClick, cls = "btn") => { const b = el("button", { className: cls, type: "button", textContent: text }); b.addEventListener("click", onClick); return b; };
@@ -19,59 +20,87 @@ function modal(title, body, footer) {
   return { box, backdrop, close };
 }
 
-/** Resolves to the updated settings, or null when cancelled. */
-export function openSettings(settings, importDesktop = null) {
+const TVMAZE_CHOICE = "TVmaze · Free · No key needed", OMDB_CHOICE = "OMDb · Free key · IMDb ratings";
+
+/**
+ * "Playlists & metadata". Resolves to the updated settings, or null when cancelled.
+ * openThemes opens the Themes dialog; importDesktop (only when STREAM.Web runs on this PC) copies the desktop app's data.
+ */
+export function openSettings(settings, { openThemes: showThemes = null, importDesktop = null } = {}) {
   return new Promise((resolve) => {
     let playlists = [...settings.playlists], selected = Math.min(settings.lastSelectedIndex, Math.max(0, playlists.length - 1));
-    const list = el("div", { className: "playlist-list" });
+    // Click a playlist to select it: the selected one loads first.
+    const list = el("div", { className: "playlist-list", tabIndex: 0, role: "listbox" });
+    list.setAttribute("aria-label", "Playlists");
     const render = () => {
       list.replaceChildren(...playlists.map((url, i) => {
-        const radio = el("input", { type: "radio", name: "active-playlist", checked: i === selected, title: "Load this playlist first" });
-        radio.addEventListener("change", () => { selected = i; });
-        return el("div", { className: "playlist-item" }, radio, el("div", { className: "url", textContent: url, title: url }),
-          button("Remove", () => { playlists.splice(i, 1); if (selected >= playlists.length) selected = Math.max(0, playlists.length - 1); render(); }));
+        const row = el("div", { className: "playlist-item" + (i === selected ? " selected" : ""), textContent: url, title: url });
+        row.setAttribute("role", "option"); row.setAttribute("aria-selected", i === selected);
+        row.addEventListener("click", () => { selected = i; render(); });
+        return row;
       }));
       if (!playlists.length) list.append(el("div", { className: "small-note", textContent: "No playlists. Add an M3U address below." }));
     };
+    list.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" || !playlists.length) return;
+      e.preventDefault(); selected = Math.max(0, Math.min(playlists.length - 1, selected + (e.key === "ArrowDown" ? 1 : -1))); render();
+      list.children[selected]?.scrollIntoView({ block: "nearest" });
+    });
     render();
     const input = el("input", { type: "url", placeholder: "https://example.com/playlist.m3u" });
     const error = el("div", { className: "small-note" });
     const add = () => {
       const url = input.value.trim();
-      try { const u = new URL(url); if (u.protocol !== "http:" && u.protocol !== "https:") throw 0; } catch { error.textContent = "Enter an http:// or https:// address."; return; }
-      if (playlists.includes(url)) { error.textContent = "That playlist is already listed."; return; }
-      playlists.push(url); selected = playlists.length - 1; input.value = ""; error.textContent = ""; render();
+      try { const u = new URL(url); if (u.protocol !== "http:" && u.protocol !== "https:") throw 0; } catch { error.textContent = "Enter a valid HTTP or HTTPS playlist URL."; return; }
+      if (!playlists.includes(url)) playlists.push(url);
+      selected = playlists.indexOf(url); input.value = ""; error.textContent = ""; render();
+    };
+    const remove = () => {
+      if (!playlists.length) return;
+      playlists.splice(selected, 1); selected = Math.max(0, Math.min(selected, playlists.length - 1)); render();
     };
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
     const loadAll = el("input", { type: "checkbox", checked: settings.loadAllPlaylists });
-    const tvmaze = el("input", { type: "radio", name: "metadata", checked: settings.metadataSource !== "OMDb" });
-    const omdb = el("input", { type: "radio", name: "metadata", checked: settings.metadataSource === "OMDb" });
-    const key = el("input", { type: "password", value: omdbKey(), placeholder: "OMDb API key (optional)", autocomplete: "off" });
+    const source = new Picker(el("div", { className: "picker" }), { align: "left" });
+    source.setChoices([OMDB_CHOICE], TVMAZE_CHOICE);
+    source.selectChoice(settings.metadataSource === "OMDb" ? OMDB_CHOICE : TVMAZE_CHOICE);
+    const omdb = el("input", { type: "password", value: omdbKey(), placeholder: "Optional OMDb API key", autocomplete: "off" });
+    const tmdb = el("input", { type: "password", value: tmdbKey(), placeholder: "Optional TMDb API key or read access token", autocomplete: "off" });
     const link = (text, href) => el("a", { href, target: "_blank", rel: "noopener", textContent: text });
+    const label = (text) => el("div", { className: "field-label", textContent: text });
+    const cancel = () => backdrop.dispatchEvent(new Event("cancel"));
 
-    const { backdrop, close } = modal("Settings", [
-      el("h3", { textContent: "PLAYLISTS" }), list,
-      el("div", { className: "row" }, input, button("Add", add)), error,
-      el("div", { className: "row" }, button("Add the free iptv-org playlist", () => { if (!playlists.includes(DEFAULT_PLAYLIST)) { playlists.push(DEFAULT_PLAYLIST); render(); } })),
-      el("label", { className: "choice" }, loadAll, "After the selected playlist, also load the others and merge them in"),
-      el("p", { className: "small-note", textContent: "The selected playlist loads first. Availability of individual streams depends on their provider." }),
-      el("h3", { textContent: "FREE METADATA SOURCES" }),
-      el("label", { className: "choice" }, tvmaze, "TVmaze · Free · No key needed"),
-      el("label", { className: "choice" }, omdb, "OMDb · Free key · IMDb ratings and movie details"),
-      el("div", { className: "row" }, key),
-      el("p", { className: "small-note" }, "Request a free key from ", link("OMDb", "https://www.omdbapi.com/apikey.aspx"),
-        " (a separate service, not affiliated with IMDb). The key is kept in this browser's local storage, never in settings exports. The app uses at most 900 uncached requests per day. Clear the field and save to remove it. A saved key also enables movie details; series use OMDb only when it is selected above."),
-      importDesktop ? el("h3", { textContent: "DESKTOP APP" }) : null,
-      importDesktop ? el("div", { className: "row" }, button("Import from desktop app", () => { close(); resolve(null); importDesktop(); })) : null,
-      importDesktop ? el("p", { className: "small-note", textContent: "Copies the desktop STREAM app's playlists, favorites, watch history, radio favorites, scores, themes and OMDb key from this computer into this browser." }) : null,
+    const { backdrop, close } = modal("Playlists & metadata", [
+      el("p", { className: "small-note lead", textContent: "Select the playlist to load first. Changes apply when you save." }),
+      list,
+      label("Add playlist URL"),
+      el("div", { className: "row" }, input), error,
+      el("div", { className: "row wrap" }, button("+ Add URL", add), button("Remove", remove),
+        el("label", { className: "choice" }, loadAll, "Then also load my other playlists")),
+      el("div", { className: "panel" },
+        el("div", { className: "panel-title", textContent: "Free metadata sources" }),
+        el("div", { className: "row" }, source.el),
+        el("p", { className: "small-note" }, "TVmaze works immediately. OMDb and TMDb are optional.", el("br"),
+          "Metadata and cast photos: TVmaze (CC BY-SA) · OMDb (CC BY-NC 4.0).", el("br"),
+          "Banners use the TMDB API but STREAM is not endorsed or certified by TMDB.", el("br"),
+          "Keys are kept in this browser only."),
+        label("Optional free OMDb key · IMDb ratings"),
+        el("div", { className: "row" }, omdb),
+        label("Optional free TMDb key · banner images for movies"),
+        el("div", { className: "row" }, tmdb),
+        el("p", { className: "small-note links" }, link("Get a free OMDb key · App limit: 900 requests/day", "https://www.omdbapi.com/apikey.aspx"), el("br"),
+          link("Get a free TMDb key (API key or read access token)", "https://www.themoviedb.org/settings/api"))),
+      importDesktop ? el("div", { className: "row wrap desktop-import" }, button("Import from desktop app", () => { close(); resolve(null); importDesktop(); }),
+        el("span", { className: "small-note", textContent: "Copies the desktop app's playlists, favorites, watch history, scores, themes and keys from this computer into this browser." })) : null,
     ], [
-      button("Cancel", () => backdrop.dispatchEvent(new Event("cancel"))),
-      button("Save", () => {
-        setOmdbKey(key.value);
+      showThemes ? button("◐  Themes…", () => { close(); resolve(null); showThemes(); }, "btn themes") : null,
+      button("Cancel", cancel),
+      button("Save & load", () => {
+        setOmdbKey(omdb.value); setTmdbKey(tmdb.value);
         close();
-        resolve({ ...settings, playlists, lastSelectedIndex: selected, loadAllPlaylists: loadAll.checked, metadataSource: omdb.checked ? "OMDb" : "TVmaze" });
+        resolve({ ...settings, playlists, lastSelectedIndex: selected, loadAllPlaylists: loadAll.checked, metadataSource: source.selected === OMDB_CHOICE ? "OMDb" : "TVmaze" });
       }, "btn primary"),
-    ]);
+    ].filter(Boolean));
     backdrop.addEventListener("cancel", () => { close(); resolve(null); });
   });
 }
