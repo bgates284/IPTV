@@ -85,7 +85,7 @@ function start() {
   watchdog = setTimeout(() => {
     if (!loading || !now || now.id !== id) return;
     // A phone's browser may hold a song back until the player itself is tapped.
-    if (web && web.waitingForTap()) { loading = false; state.paused = true; renderBar(); toast("Tap play on the video to start the music."); return; }
+    if (web && web.waitingForTap()) { loading = false; state.paused = true; renderBar(); web.askForTap(); toast("Tap the player to start the music."); return; }
     toast("“" + now.title + "” couldn't be played."); next(true, true);
   }, web ? 8000 : 25000);
   render(); renderBar();
@@ -386,8 +386,8 @@ function receive(m) {
 
 // ---- The web app's host ---------------------------------------------------------------------------------
 // What MusicHost.cs does for the desktop app, done in the page: songs come from the server's /api/music, they
-// play in YouTube's embedded player (shown, as YouTube requires: under the lists on a wide page, above the
-// player bar on a phone), and the library is kept in this browser.
+// play in YouTube's embedded player, and the library is kept in this browser. Only the sound is wanted, so the
+// player is out of sight; it appears only if the browser won't start a song until the player itself is tapped.
 function createWebHost() {
   const STORE = "stream-music-library", box = $("embed-box");
   let player = null, ready = false, want = "", pending = "", volume = 80;
@@ -399,7 +399,7 @@ function createWebHost() {
       playerVars: { playsinline: 1, rel: 0, origin: location.origin },
       events: {
         onReady: () => { ready = true; player.setVolume(volume); if (pending) { player.loadVideoById(pending); pending = ""; } },
-        onStateChange: (e) => { if (e.data === 0 && want) receive({ type: "ended", id: want }); else report(); },
+        onStateChange: (e) => { if (e.data === 1) box.classList.remove("tap"); if (e.data === 0 && want) receive({ type: "ended", id: want }); else report(); },
         onError: () => { if (want) receive({ type: "unplayable", id: want }); },
       },
     });
@@ -429,6 +429,7 @@ function createWebHost() {
   } catch (e) {}
   return {
     waitingForTap: () => { const st = playerState(); return st === -1 || st === 5; },
+    askForTap: () => box.classList.add("tap"),
     handle(m) {
       switch (m.type) {
         case "ready": { let library = null; try { library = JSON.parse(localStorage.getItem(STORE)); } catch (e) {} receive({ type: "init", library }); break; }
@@ -437,12 +438,12 @@ function createWebHost() {
         case "radio": ask("radio?id=" + encodeURIComponent(m.id), { type: "radio", n: m.n, id: m.id }); break;
         case "home": ask("home", { type: "home", n: m.n }); break;
         case "collection": ask("collection?id=" + encodeURIComponent(m.id), { type: "collection", n: m.n, id: m.id }); break;
-        case "play": want = m.id; box.classList.remove("idle"); if (ready) call(() => player.loadVideoById(m.id)); else pending = m.id; break;
+        case "play": want = m.id; box.classList.remove("tap"); if (ready) call(() => player.loadVideoById(m.id)); else pending = m.id; break;
         case "pause": call(() => player.pauseVideo()); break;
         case "resume": call(() => player.playVideo()); break;
         case "seek": call(() => player.seekTo(m.t, true)); break;
         case "volume": volume = m.v; call(() => player.setVolume(m.v)); break;
-        case "stop": want = ""; call(() => player.stopVideo()); break;
+        case "stop": want = ""; box.classList.remove("tap"); call(() => player.stopVideo()); break;
       }
     },
   };
