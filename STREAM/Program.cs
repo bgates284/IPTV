@@ -18,9 +18,9 @@ namespace STREAM
 
             // The splash runs on its own thread so it keeps animating while the main window is built (VLC, the
             // playlist and artwork caches take a few seconds); it closes once the main window is on screen.
-            var splash = SplashScreen.Start();
+            SplashScreen.Start();
             var main = new MainForm();
-            main.Shown += (_, _) => { splash?.Dismiss(); main.Activate(); };
+            main.Shown += (_, _) => { SplashScreen.Dismiss(); main.Activate(); };
             Application.Run(main);
         }
     }
@@ -41,36 +41,54 @@ namespace STREAM
                 if (stream != null) { using var all = new Icon(stream); using (var large = new Icon(all, 256, 256)) logo = large.ToBitmap(); Icon = (Icon)all.Clone(); }
             float k = DeviceDpi / 96f;
             Size = new Size((int)(340 * k), (int)(230 * k));
-            tick.Tick += (_, _) => Invalidate();
+            // Every frame checks whether the main window has asked us to go, so a Dismiss that arrives before this
+            // window's handle exists (a slow first start) is never lost; a minute is the hard limit regardless.
+            tick.Tick += (_, _) =>
+            {
+                if (dismissed || DateTime.UtcNow - started > TimeSpan.FromSeconds(60)) { tick.Stop(); Close(); }
+                else Invalidate();
+            };
         }
 
-        /// <summary>Shows the splash on its own UI thread; null if it could not be shown in time.</summary>
-        public static SplashScreen? Start()
+        private static volatile bool dismissed;
+        private static SplashScreen? current;
+
+        /// <summary>Shows the splash on its own UI thread, waiting briefly so it is up before the main window is built.</summary>
+        public static void Start()
         {
-            SplashScreen? splash = null;
             using var ready = new ManualResetEventSlim();
             var thread = new Thread(() =>
             {
                 try
                 {
-                    splash = new SplashScreen();
-                    splash.Shown += (_, _) => ready.Set();
+                    if (dismissed) return;
+                    var splash = current = new SplashScreen();
+                    splash.Shown += (_, _) => { try { ready.Set(); } catch (ObjectDisposedException) { } };
                     Application.Run(splash);
                 }
-                catch (Exception) { ready.Set(); } // a splash is never worth failing start-up for
+                catch (Exception) { } // a splash is never worth failing start-up for
+                finally { try { ready.Set(); } catch (ObjectDisposedException) { } }
             }) { IsBackground = true, Name = "Splash" };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
             ready.Wait(2000);
-            return splash;
         }
 
-        public void Dismiss()
+        /// <summary>Closes the splash: now if it is on screen, otherwise as soon as it gets there.</summary>
+        public static void Dismiss()
         {
-            try { if (IsHandleCreated && !IsDisposed) BeginInvoke(Close); } catch (InvalidOperationException) { }
+            dismissed = true;
+            var splash = current;
+            try { if (splash != null && splash.IsHandleCreated && !splash.IsDisposed) splash.BeginInvoke(splash.Close); }
+            catch (InvalidOperationException) { }
         }
 
-        protected override void OnShown(EventArgs e) { base.OnShown(e); tick.Start(); }
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (dismissed) { Close(); return; }
+            tick.Start();
+        }
 
         protected override void OnHandleCreated(EventArgs e)
         {

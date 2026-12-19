@@ -207,7 +207,7 @@ internal sealed class MusicHost : Control
           const post = (m) => { try { chrome.webview.postMessage(m); } catch (e) {} };
           const api = () => document.getElementById('movie_player');
           const video = () => document.querySelector('video');
-          const s = window.__stream = { want: new URLSearchParams(location.search).get('v') || '', seen: false, done: false, hold: false, volume: 80 };
+          const s = window.__stream = { want: new URLSearchParams(location.search).get('v') || '', seen: false, done: false, hold: false, volume: 80, loadedAt: Date.now(), reopened: false };
           const currentId = () => { try { return api().getVideoData().video_id || ''; } catch (e) { return ''; } };
           const finish = () => { if (s.done) return; s.done = true; const v = video(); if (v) v.pause(); post({ type: 'ended', id: s.want }); };
           const tick = () => {
@@ -217,9 +217,19 @@ internal sealed class MusicHost : Control
             if (s.done) { if (!v.paused) v.pause(); return; }
             const id = currentId();
             if (!id) return;
-            if (id !== s.want) { if (s.seen) finish(); return; }
+            if (id !== s.want) {
+              if (s.seen) { finish(); return; }
+              // Waiting for STREAM's song while YouTube Music has gone on to one of its own (its autoplay at the
+              // end of a song): keep that one silent, and if the switch hasn't taken after a few seconds, open
+              // STREAM's song directly instead of waiting for YouTube Music to give way.
+              if (!v.paused) v.pause();
+              if (Date.now() - s.loadedAt > 3000 && !s.reopened && new URLSearchParams(location.search).get('v') !== s.want) { s.reopened = true; location.href = 'https://music.youtube.com/watch?v=' + s.want; }
+              return;
+            }
             try { if (Math.abs(p.getVolume() - s.volume) > 1) p.setVolume(s.volume); if (p.isMuted()) p.unMute(); } catch (e) {}
             if (s.hold && !v.paused) v.pause();
+            // Pausing a stray song above can leave this one paused when it takes over; start it unless asked not to.
+            if (!s.hold && !s.seen && v.paused) v.play().catch(() => {});
             if (v.currentTime > 0) s.seen = true;
             const d = isFinite(v.duration) ? v.duration : 0;
             post({ type: 'state', id: id, time: v.currentTime, duration: d, paused: v.paused });
@@ -231,7 +241,7 @@ internal sealed class MusicHost : Control
           s.load = (id) => {
             const p = api();
             if (!p || typeof p.loadVideoById !== 'function') return false;
-            s.want = id; s.seen = false; s.done = false; s.hold = false;
+            s.want = id; s.seen = false; s.done = false; s.hold = false; s.loadedAt = Date.now(); s.reopened = false;
             p.loadVideoById(id);
             return true;
           };
