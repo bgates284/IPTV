@@ -96,6 +96,22 @@
         <audio id="radio-audio" crossorigin="anonymous" preload="none"></audio>
         <div id="radio-art" hidden><canvas id="visuals" hidden></canvas><p id="visuals-note" hidden>This station doesn’t allow its sound to be read, so the visuals aren’t following the music.</p><div class="radio-logo"></div><div class="radio-name"></div><div class="radio-meta muted"></div><div class="radio-eq"><i></i><i></i><i></i><i></i><i></i></div></div>
         <div id="stage-message" hidden></div>
+        <!-- A paused film or episode: its poster, title, season and episode in place of the picture. -->
+        <div id="pause-card" hidden>
+          <div class="pause-backdrop"></div>
+          <div class="pause-content">
+            <div class="pause-poster"></div>
+            <div class="pause-text">
+              <div class="pause-badge">❚❚ &nbsp;PAUSED</div>
+              <h2 class="pause-title"></h2>
+              <div class="pause-line"></div>
+              <div class="pause-episode"></div>
+              <div class="pause-progress"><i></i></div>
+              <div class="pause-time"></div>
+              <div class="pause-hint">Space or click to resume</div>
+            </div>
+          </div>
+        </div>
       </div>
       <aside id="guide" hidden>
         <h3>CHANNEL GUIDE</h3>
@@ -113,7 +129,7 @@
       <button id="visuals-button" class="btn" hidden title="Music visuals for radio">♫ &nbsp;Visuals: Off</button>
       <button id="guide-button" class="btn compact-hide">Guide</button>
       <button id="expand-button" class="btn compact-hide">⛶ &nbsp;Expand</button>
-      <button id="fullscreen-button" class="btn">Fullscreen</button>
+      <button id="fullscreen-button" class="btn">⛶ &nbsp;Fullscreen</button>
     </div>
   </section>
 </div>

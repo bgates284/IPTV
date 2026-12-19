@@ -22,6 +22,7 @@ internal sealed class MovieBrowser : BufferedPanel
     public event Action<CastMember>? PersonRequested;
     private readonly ModernButton back = new() { Text="‹  Library", Location=new Point(12,0), Width=140 };
     public ChannelItem? Current => movie;
+    public string PosterUrl => overview.Poster.Url;
     public void SetBackText(string text) => back.Text=text;
     public MovieBrowser()
     {

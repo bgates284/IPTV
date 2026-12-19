@@ -12,6 +12,7 @@ internal sealed class SeriesBrowser : BufferedPanel
     private readonly BufferedPanel episodePage = new() { Dock = DockStyle.Fill, Visible = false };
     private readonly DataGridView table = new() { Dock = DockStyle.Fill };
     private readonly RichTextBox episodeInformation = new() { Dock = DockStyle.Bottom, Height = 130, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Theme.Surface, ForeColor = Theme.Text, Font = new Font("Segoe UI", 10) };
+    private readonly Label episodeSummary = new() { AutoSize = true, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 10.5f), UseMnemonic = false };
     private readonly HashSet<string> attemptedEpisodes = new();
     private bool loadingEpisodes;
     private readonly RoundedScrollBar tableScroll = new() { Dock = DockStyle.Right };
@@ -34,6 +35,9 @@ internal sealed class SeriesBrowser : BufferedPanel
     public event Action<CastMember>? PersonRequested;
     private readonly ModernButton back = new() { Text = "‹  All series", Location = new Point(12, 0), Width = 140 };
     public ChannelItem? Current => series;
+    public string PosterUrl => overview.Poster.Url;
+    /// <summary>Back to the show's page (poster, title and buttons) from the episode list.</summary>
+    public void ShowOverview() { episodePage.Visible = false; overview.Visible = true; RefreshProgress(); }
     public void SetBackText(string text) => back.Text = text;
     public SeriesBrowser()
     {
@@ -73,8 +77,13 @@ internal sealed class SeriesBrowser : BufferedPanel
         details.Click += (_, _) => { episodePage.Visible = false; overview.Visible = true; RefreshProgress(); };
         var play = new ModernButton { Text = "▶  Play episode", Width = 150 };
         play.Click += (_, _) => PlaySelected();
-        episodeHeader.Controls.Add(details); episodeHeader.Controls.Add(seasons); episodeHeader.Controls.Add(play);
-        ConfigureTable(); episodePage.Controls.Add(table); episodePage.Controls.Add(tableScroll); episodePage.Controls.Add(episodeInformation); episodePage.Controls.Add(episodeHeader);
+        episodeSummary.Margin = new Padding(14, 12, 0, 0);
+        episodeHeader.Controls.Add(details); episodeHeader.Controls.Add(seasons); episodeHeader.Controls.Add(play); episodeHeader.Controls.Add(episodeSummary);
+        // The selected episode's full plot and credits, in a padded panel under the list.
+        var informationBox = new BufferedPanel { Dock = DockStyle.Bottom, Height = 136, Padding = new Padding(18, 12, 18, 10), BackColor = Theme.Surface };
+        informationBox.Controls.Add(episodeInformation); episodeInformation.Dock = DockStyle.Fill;
+        var gap = new BufferedPanel { Dock = DockStyle.Bottom, Height = 10 };
+        ConfigureTable(); episodePage.Controls.Add(table); episodePage.Controls.Add(tableScroll); episodePage.Controls.Add(gap); episodePage.Controls.Add(informationBox); episodePage.Controls.Add(episodeHeader);
         seasons.SelectionChanged += FilterSeason;
         overview.Cast.PersonClicked += m => PersonRequested?.Invoke(m);
         Controls.Add(overview); Controls.Add(episodePage); Controls.Add(detail); Controls.Add(header);
@@ -176,10 +185,13 @@ internal sealed class SeriesBrowser : BufferedPanel
         var progress = history?.Get(series); var target = WatchHistory.Resolve(series, progress);
         resume.Enabled = target.Episode != null;
         resume.Text = target.Episode == null ? progress?.Completed == true ? "Series completed" : "No saved progress" : $"▶  Resume S{target.Episode.SeasonNumber} E{target.Episode.EpisodeNumber} · {WatchHistory.FormatTime(target.Position)}";
+        resumeEpisode = target.Episode; resumePosition = target.Position; table.Invalidate(); // its card gets the Resume tag
         resume.Active = target.Episode != null; watch.Active = target.Episode == null;
         watch.Text = allEpisodes.Any(e => e.SeasonNumber == 1 && e.EpisodeNumber == 1) ? "▶  Watch S1 E1" : "▶  Watch first available";
         watch.Enabled = allEpisodes.Count > 0;
     }
+    private ChannelItem? resumeEpisode;
+    private long resumePosition;
     private EpisodeMetadata? EpisodeInfo(ChannelItem episode) => metadata?.Episodes.FirstOrDefault(m => m.Season == episode.SeasonNumber && m.Number == episode.EpisodeNumber && m.Number.HasValue);
     private void ConfigureTable()
     {
@@ -192,13 +204,18 @@ internal sealed class SeriesBrowser : BufferedPanel
         table.Scroll += (_, _) => { if (table.FirstDisplayedScrollingRowIndex >= 0) tableScroll.SetValue(table.FirstDisplayedScrollingRowIndex); QueueEpisodeMetadata(); };
         table.ShowCellToolTips = false; table.VirtualMode = true; table.ReadOnly = true; table.AllowUserToAddRows = table.AllowUserToDeleteRows = table.AllowUserToResizeRows = false;
         table.RowHeadersVisible = false; table.MultiSelect = false; table.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-        table.BackgroundColor = Theme.Background; table.BorderStyle = BorderStyle.None; table.GridColor = Theme.Surface;
-        table.EnableHeadersVisualStyles = false; table.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-        table.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Surface, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 10, FontStyle.Bold) };
-        table.DefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Background, ForeColor = Theme.Text, SelectionBackColor = Theme.ActiveFill, SelectionForeColor = Theme.Accent, Font = new Font("Segoe UI", 10), WrapMode = DataGridViewTriState.True, Padding = new Padding(8) };
-        table.RowTemplate.Height = 104; table.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
+        table.BackgroundColor = Theme.Background; table.BorderStyle = BorderStyle.None; table.GridColor = Theme.Background;
+        // Each episode is drawn as one rounded card across the row (see PaintEpisode), so there is no header row and
+        // no grid lines. The columns stay (hidden but the first) as the row's data, read by PaintEpisode and by checks.
+        table.ColumnHeadersVisible = false; table.CellBorderStyle = DataGridViewCellBorderStyle.None;
+        table.DefaultCellStyle = new DataGridViewCellStyle { BackColor = Theme.Background, ForeColor = Theme.Text, SelectionBackColor = Theme.Background, SelectionForeColor = Theme.Text, Font = new Font("Segoe UI", 10) };
+        table.RowTemplate.Height = RowHeight;
         foreach (var (name, width) in new[] { ("Season",75), ("Episode",75), ("Title",180), ("Description",300), ("Rating",110), ("Air date",100), ("Minutes",80), ("Cast",180) })
-            table.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = name, Width = width, SortMode = DataGridViewColumnSortMode.NotSortable, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, FillWeight = width, MinimumWidth = name == "Description" ? 180 : 50 });
+            table.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = name, Width = width, SortMode = DataGridViewColumnSortMode.NotSortable, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, FillWeight = width, Visible = name == "Season" });
+        table.CellPainting += PaintEpisode;
+        table.CellMouseEnter += (_, e) => SetHoverRow(e.RowIndex);
+        table.MouseLeave += (_, _) => SetHoverRow(-1);
+        table.Cursor = Cursors.Hand;
         table.CellValueNeeded += (_, e) =>
         {
             if (e.RowIndex < 0 || e.RowIndex >= visibleEpisodes.Count) return;
@@ -209,10 +226,102 @@ internal sealed class SeriesBrowser : BufferedPanel
         table.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) PlaySelected(); };
         table.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { PlaySelected(); e.SuppressKeyPress = true; } };
     }
+    // ---- Episode cards ------------------------------------------------------------------------------------
+    private static readonly Font TitleFont = new("Segoe UI Semibold", 11.5f, FontStyle.Bold), DescriptionFont = new("Segoe UI", 9.5f),
+        TagFont = new("Segoe UI Semibold", 7.5f, FontStyle.Bold), BadgeSmallFont = new("Segoe UI Semibold", 7.5f, FontStyle.Bold),
+        BadgeFont = new("Segoe UI", 18f, FontStyle.Bold), MetaFont = new("Segoe UI", 9f), MetaStrongFont = new("Segoe UI Semibold", 10.5f, FontStyle.Bold);
+    private int hoverRow = -1;
+    private int RowHeight => (int)Math.Round(118 * table.DeviceDpi / 96f);
+    private void SetHoverRow(int row)
+    {
+        if (row == hoverRow) return;
+        int old = hoverRow; hoverRow = row;
+        if (old >= 0 && old < table.RowCount) table.InvalidateRow(old);
+        if (row >= 0 && row < table.RowCount) table.InvalidateRow(row);
+    }
+    // One rounded card per episode: a badge with the season and episode number, the title (with a Resume or Up next
+    // tag on the episode the show continues from), up to three lines of description, and rating, air date and
+    // length on the right.
+    private void PaintEpisode(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        e.Handled = true;
+        var g = e.Graphics; if (g == null) return;
+        using (var background = new SolidBrush(Theme.Background)) g.FillRectangle(background, e.CellBounds);
+        if (e.RowIndex < 0 || e.RowIndex >= visibleEpisodes.Count) return;
+        float k = table.DeviceDpi / 96f; int P(float v) => (int)Math.Round(v * k);
+        var episode = visibleEpisodes[e.RowIndex]; var info = EpisodeInfo(episode);
+        bool selected = (e.State & DataGridViewElementStates.Selected) != 0, hover = e.RowIndex == hoverRow, next = resumeEpisode == episode;
+        const TextFormatFlags Line = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
+        var card = Rectangle.FromLTRB(e.CellBounds.Left + P(12), e.CellBounds.Top + P(5), e.CellBounds.Right - P(10), e.CellBounds.Bottom - P(5));
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var fill = selected ? Theme.ActiveFill : hover ? Theme.Mix(Theme.Surface, Theme.Text, 0.07f) : Theme.Surface;
+        using (var path = Theme.Round(card, 14 * k))
+        {
+            using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
+            if (selected || next) using (var pen = new Pen(Color.FromArgb(selected ? 255 : 110, Theme.Accent), 1.5f * k)) g.DrawPath(pen, path);
+        }
+
+        // Badge: "S2" over the episode number.
+        int size = Math.Min(P(68), card.Height - P(24));
+        var badge = new Rectangle(card.X + P(14), card.Y + (card.Height - size) / 2, size, size);
+        using (var path = Theme.Round(badge, 12 * k)) using (var brush = new SolidBrush(Theme.Mix(fill, Theme.Accent, selected ? 0.26f : 0.16f))) g.FillPath(brush, path);
+        string season = episode.SeasonNumber is int s ? (s == 0 ? "SPECIAL" : $"S{s}") : "EP";
+        TextRenderer.DrawText(g, season, BadgeSmallFont, new Rectangle(badge.X, badge.Y + P(6), badge.Width, P(16)), Theme.Mix(Theme.Muted, Theme.Accent, 0.5f), TextFormatFlags.HorizontalCenter | Line);
+        TextRenderer.DrawText(g, episode.EpisodeNumber?.ToString() ?? "–", BadgeFont, new Rectangle(badge.X, badge.Y + P(18), badge.Width, badge.Height - P(22)), Theme.Accent, TextFormatFlags.HorizontalCenter | Line);
+
+        // Rating, air date and length on the right, when the row is wide enough.
+        int metaWidth = card.Width >= P(600) ? P(140) : 0;
+        if (metaWidth > 0)
+        {
+            var meta = new Rectangle(card.Right - P(16) - metaWidth, card.Y + P(14), metaWidth, P(22));
+            if (info?.Rating is { Length: > 0 } rating)
+            {
+                string score = rating;
+                int scoreWidth = TextRenderer.MeasureText(score, MetaStrongFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+                int sourceWidth = TextRenderer.MeasureText(info.RatingSource, MetaFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+                int x = meta.Right - sourceWidth - P(6) - scoreWidth;
+                TextRenderer.DrawText(g, info.RatingSource, MetaFont, new Rectangle(meta.Right - sourceWidth, meta.Y, sourceWidth, meta.Height), Theme.Muted, Line | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, score, MetaStrongFont, new Rectangle(x, meta.Y, scoreWidth, meta.Height), Theme.Text, Line | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, "★", MetaStrongFont, new Rectangle(x - P(20), meta.Y, P(18), meta.Height), Theme.Accent, Line | TextFormatFlags.NoPadding);
+            }
+            meta.Y += P(24);
+            if (info?.AirDate is { Length: > 0 } aired)
+            {
+                string date = DateTime.TryParse(aired, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day) ? day.ToString("MMM d, yyyy") : aired;
+                TextRenderer.DrawText(g, date, MetaFont, meta, Theme.Muted, Line | TextFormatFlags.Right);
+            }
+            meta.Y += P(20);
+            if (info?.Runtime is { Length: > 0 } runtime) TextRenderer.DrawText(g, runtime + " min", MetaFont, meta, Theme.Muted, Line | TextFormatFlags.Right);
+        }
+
+        // Title, its tag, and the description.
+        int tx = badge.Right + P(16), right = card.Right - P(16) - (metaWidth > 0 ? metaWidth + P(16) : 0);
+        string title = info?.Name is { Length: > 0 } name ? name : episode.EpisodeTitle.Length > 0 ? episode.EpisodeTitle : episode.Name;
+        string tag = next ? (resumePosition > 0 ? "▶  RESUME " + WatchHistory.FormatTime(resumePosition) : "▶  UP NEXT") : "";
+        int tagWidth = tag.Length > 0 ? TextRenderer.MeasureText(tag, TagFont).Width + P(10) : 0;
+        int titleHeight = TitleFont.Height + P(4), titleTop = card.Y + P(12);
+        int titleWidth = Math.Max(0, Math.Min(TextRenderer.MeasureText(title, TitleFont).Width, right - tx - (tagWidth > 0 ? tagWidth + P(10) : 0)));
+        TextRenderer.DrawText(g, title, TitleFont, new Rectangle(tx, titleTop, titleWidth, titleHeight), selected ? Theme.Accent : Theme.Text, Line);
+        if (tagWidth > 0)
+        {
+            int tagHeight = TagFont.Height + P(6);
+            var pill = new Rectangle(tx + titleWidth + P(10), titleTop + (titleHeight - tagHeight) / 2, tagWidth, tagHeight);
+            using (var path = Theme.Round(pill, tagHeight / 2f)) using (var brush = new SolidBrush(Color.FromArgb(46, Theme.Accent))) g.FillPath(brush, path);
+            TextRenderer.DrawText(g, tag, TagFont, pill, Theme.Accent, TextFormatFlags.HorizontalCenter | Line);
+        }
+        string description = info?.Description is { Length: > 0 } text ? text : metadata == null ? "Episode information unavailable." : "No episode description available.";
+        var body = Rectangle.FromLTRB(tx, titleTop + titleHeight + P(4), right, card.Bottom - P(10));
+        if (body.Width > 0 && body.Height > 0)
+            TextRenderer.DrawText(g, description, DescriptionFont, body, Theme.Muted, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+    }
     private void FilterSeason()
     {
         visibleEpisodes = allEpisodes.Where(c => seasons.SelectedCategory == "All seasons" || SeriesCatalog.SeasonLabel(c.SeasonNumber) == seasons.SelectedCategory).ToList();
-        tableScroll.SetValue(0); table.RowCount = visibleEpisodes.Count; UpdateTableScroll(); table.Invalidate(); UpdateEpisodeInformation(); QueueEpisodeMetadata();
+        tableScroll.SetValue(0); hoverRow = -1;
+        // Rows take their height when made, so they are made afresh at this screen's scale.
+        table.RowTemplate.Height = RowHeight; table.RowCount = 0; table.RowCount = visibleEpisodes.Count;
+        episodeSummary.Text = series == null ? "" : $"{series.Name}   ·   {(visibleEpisodes.Count == 1 ? "1 episode" : $"{visibleEpisodes.Count} episodes")}";
+        UpdateTableScroll(); table.Invalidate(); UpdateEpisodeInformation(); QueueEpisodeMetadata();
     }
     private void UpdateEpisodeInformation()
     {
@@ -248,7 +357,7 @@ internal sealed class SeriesBrowser : BufferedPanel
         catch (System.Text.Json.JsonException) { if (!token.IsCancellationRequested) detail.Text = "Episode metadata unavailable. Playback remains available."; }
         finally { loadingEpisodes = false; if (metadata != show && !IsDisposed) QueueEpisodeMetadata(); }
     }
-    private void UpdateTableScroll() => tableScroll.Configure(table.RowCount, Math.Max(1, (table.Height-table.ColumnHeadersHeight)/104));
+    private void UpdateTableScroll() => tableScroll.Configure(table.RowCount, Math.Max(1, (table.Height-(table.ColumnHeadersVisible ? table.ColumnHeadersHeight : 0))/Math.Max(1, RowHeight)));
     private void PlaySelected() { if (table.CurrentCell != null && table.CurrentCell.RowIndex < visibleEpisodes.Count) PlayRequested?.Invoke(visibleEpisodes[table.CurrentCell.RowIndex]); }
     protected override void Dispose(bool disposing)
     { if (disposing) { request?.Cancel(); request?.Dispose(); } base.Dispose(disposing); }
@@ -450,6 +559,7 @@ internal sealed class PosterView : BufferedPanel
     private readonly ArtworkCache images = new(420, 630);
     private string url = "";
     private string fallback = "";
+    public string Url => url;
     public PosterView() { images.Changed += () => { if (!IsDisposed) Invalidate(); }; BackColor = Color.Transparent; }
     public void SetUrl(string value) { if (fallback.Length == 0) fallback = value; url = value; Invalidate(); }
     public void ResetUrl(string value) { fallback = value; url = value; Invalidate(); }

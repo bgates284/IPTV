@@ -34,6 +34,7 @@ const newsFolder = catalog.newItem({ name: "News", kind: "Folder", group: "Free 
 let radioPopular = [], radioFavorites = dirs.loadRadioFavorites(), radioResults = [], radioResultsQuery = "";
 let radioLoaded = false, radioLoading = false, radioCountryDefault = false, radioRequest = null;
 let current = null, endedRecorded = false, nextHistorySave = 0, loadVersion = 0, server = false;
+let cursorTimer = 0; // hides the pointer over full-screen video (see the stage's pointermove)
 const lifetime = new AbortController();
 let languageIndex = null;
 // Details pages opened from one another (a film, then an actor, then another of their films) stack up, so Back
@@ -51,7 +52,7 @@ const grid = new CardGrid($("grid"), {
 const categories = new Picker($("categories"), { onChange: () => applyFilters() });
 const languages = new Picker($("languages"), { onChange: () => { settings.liveLanguage = languages.selected === ALL_LANGUAGES ? "" : languages.selected; persist(); applyFilters(); } });
 languages.setChoices([], ALL_LANGUAGES);
-const player = new Player($("video"), { audio: $("radio-audio"), onChange: () => updatePlaybackUI() });
+const player = new Player($("video"), { audio: $("radio-audio"), onChange: (event) => { updatePlaybackUI(); if (event === "ended") playbackEnded(); } });
 const visuals = new Visualizer($("visuals"), $("radio-audio"));
 const details = new Details($("details"), {
   history, settings: () => settings,
@@ -122,11 +123,14 @@ const toggleDefs = {
   favorites: [[FAV_ALL, "All"], [FAV_MOVIES, "▶  Movies"], [FAV_SHOWS, "▤  Shows"], [FAV_LIVE, "◉  Live & Radio"]],
 };
 const shelvesVisible = () => view === "Movies" || view === "Series";
+const movieSortShown = () => view === "Movies" && shelf !== SHELF_RECENT;
 function updateShelfHeader() {
   const box = $("toggles"); box.replaceChildren();
   const add = (label, active, onClick) => { const b = document.createElement("button"); b.className = "btn" + (active ? " active" : ""); b.textContent = label; b.addEventListener("click", onClick); box.append(b); };
   if (shelvesVisible()) for (const [name, label] of toggleDefs.shelves) add(label, name === shelf, () => { shelf = name; updateShelfHeader(); applyFilters(); grid.el.focus(); });
   if (view === "Favorites") for (const [name, label] of toggleDefs.favorites) add(label, name === favoriteKind, () => { favoriteKind = name; updateShelfHeader(); applyFilters(); grid.el.focus(); });
+  // Movies: newest uploads first, or A to Z (remembered). Recently watched goes by last watched instead.
+  if (movieSortShown()) add(settings.movieSort === "az" ? "⇅  A – Z" : "⇅  Newest first", false, () => { settings.movieSort = settings.movieSort === "az" ? "newest" : "az"; persist(); updateShelfHeader(); applyFilters(); grid.el.focus(); });
   if (view === "Live TV" && inNews) add("‹  Live TV", false, exitNews);
   $("languages").hidden = !(view === "Live TV" && !inNews && languageIndex);
 
@@ -163,17 +167,20 @@ function applyFilters(keepScroll = false) {
   const watched = new Map();
   for (const card of cards) { const at = annotateProgress(card); if (at) watched.set(card, at); }
   const last = (c) => watched.get(c) ?? 0;
-  // Live TV, Movies, Series and Kids list A to Z (with the letter rail beside the list); Recently watched stays
-  // newest first.
-  const alphabetical = (view === "Live TV" || view === "Movies" || view === "Series" || view === "Kids") && !(shelvesVisible() && shelf === SHELF_RECENT);
-  let shown = !shelvesVisible() || shelf === SHELF_ALL ? (alphabetical ? cards : stableSort(cards, (a, b) => (b.episodes ? last(b) : 0) - (a.episodes ? last(a) : 0)))
+  // Live TV, Series and Kids list A to Z (with the letter rail beside the list); Movies list the last uploaded first
+  // unless A to Z is chosen; Recently watched stays newest first.
+  const byNewest = movieSortShown() && settings.movieSort !== "az";
+  const alphabetical = (view === "Live TV" || view === "Movies" || view === "Series" || view === "Kids") && !(shelvesVisible() && shelf === SHELF_RECENT) && !byNewest;
+  let shown = !shelvesVisible() || shelf === SHELF_ALL ? (alphabetical || byNewest ? cards : stableSort(cards, (a, b) => (b.episodes ? last(b) : 0) - (a.episodes ? last(a) : 0)))
     : shelf === SHELF_RECENT ? cards.filter((c) => watched.has(c)).sort((a, b) => last(b) - last(a))
       : cards.filter((c) => c.favorite || c.episodes?.some((e) => e.favorite));
+  if (byNewest) shown = catalog.newest(shown);
   if (view === "Live TV") {
-    // The News folder leads Live TV; a search also finds news channels by name.
+    // The News folder leads Live TV; a search also finds news channels by name. It stays pinned whatever language
+    // is chosen (the language filter is remembered, and News has its own countries inside).
     if (text) { const urls = new Set(cards.map((c) => c.url)); shown = shown.concat(newsChannels.filter((c) => !urls.has(c.url) && c.name.toLowerCase().includes(text.toLowerCase()))); }
     shown = catalog.order(shown);
-    if (category === "All categories" && languages.selected === ALL_LANGUAGES && (!text || "news".includes(text.toLowerCase()))) { newsFolder.group = `${newsChannels.length.toLocaleString()} free live news channels`; shown = [newsFolder, ...shown]; }
+    if (category === "All categories" && (!text || "news".includes(text.toLowerCase()))) { newsFolder.group = `${newsChannels.length.toLocaleString()} free live news channels`; shown = [newsFolder, ...shown]; }
   } else if (alphabetical) shown = catalog.order(shown);
   grid.alphabetical = alphabetical;
   grid.setItems(shown, keepScroll);
@@ -463,6 +470,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 function updatePlaybackUI() {
   syncWakeLock();
   syncVisuals();
+  syncPauseCard();
   const pause = $("pause"), seek = $("seek"), timing = $("timing"), message = $("stage-message");
   if (!current) { pause.textContent = "▶  Play"; seek.disabled = true; seek.value = 0; timing.textContent = "00:00 / LIVE"; message.hidden = true; return; }
   if (current.kind === "YouTube") { pause.disabled = seek.disabled = true; timing.textContent = "YouTube"; message.hidden = true; return; }
@@ -475,6 +483,86 @@ function updatePlaybackUI() {
   const text = player.state === "error" ? player.message : player.state === "connecting" ? "Connecting…" : player.state === "paused" && player.message ? player.message : "";
   message.textContent = text; message.hidden = !text;
   $("radio-art").classList.toggle("paused", !player.playing);
+}
+
+// ---- Paused, and the end of an episode -----------------------------------------------------------------
+// Paused, a film or episode shows its poster, title, season and episode over the picture; full screen brings back
+// the controls (the timeline and the button out of full screen) until playback resumes.
+let pauseCardFor = null;
+function syncPauseCard() {
+  const el = player.video, box = $("pause-card");
+  const paused = !!current && current.kind !== "YouTube" && (player.state === "playing" || player.state === "paused") && !!el && el.paused && !el.ended;
+  $("playback").classList.toggle("paused", paused);
+  if (paused) { $("stage").classList.remove("hide-cursor"); clearTimeout(cursorTimer); }
+  const card = paused && (current.kind === "Movies" || current.kind === "Series");
+  if (!card) { pauseCardFor = null; box.hidden = true; return; }
+  if (pauseCardFor !== current) { fillPauseCard(current); pauseCardFor = current; }
+  const d = player.durationMs, t = player.timeMs;
+  box.querySelector(".pause-progress").hidden = box.querySelector(".pause-time").hidden = !(d > 0);
+  if (d > 0) {
+    box.querySelector(".pause-progress i").style.width = `${Math.min(100, Math.max(0, t / d * 100))}%`;
+    box.querySelector(".pause-time").textContent = `${catalog.formatTime(t)}  /  ${catalog.formatTime(d)}   ·   ${catalog.formatTime(d - t)} left`;
+  }
+  box.hidden = false;
+}
+function fillPauseCard(item) {
+  const box = $("pause-card"), poster = posterFor(item), series = item.kind === "Series";
+  const posterBox = box.querySelector(".pause-poster"), backdrop = box.querySelector(".pause-backdrop");
+  posterBox.replaceChildren(); backdrop.replaceChildren(); box.classList.add("no-poster");
+  if (poster) {
+    const img = new Image(); img.alt = ""; img.referrerPolicy = "no-referrer";
+    img.onload = () => {
+      if (pauseCardFor !== item) return;
+      const blurred = img.cloneNode(); blurred.referrerPolicy = "no-referrer";
+      posterBox.replaceChildren(img); backdrop.replaceChildren(blurred); box.classList.remove("no-poster");
+    };
+    img.src = imageUrl(poster, server);
+  }
+  const movie = series ? null : catalog.movieLookup(item.name);
+  box.querySelector(".pause-title").textContent = series ? item.seriesTitle || item.name : movie.title || item.name;
+  box.querySelector(".pause-line").textContent = series
+    ? [item.seasonNumber == null ? "" : item.seasonNumber === 0 ? "Specials" : `Season ${item.seasonNumber}`, item.episodeNumber == null ? "" : `Episode ${item.episodeNumber}`].filter(Boolean).join("   ·   ")
+    : movie.year;
+  box.querySelector(".pause-episode").textContent = series ? item.episodeTitle : "";
+  box.querySelector(".pause-hint").textContent = matchMedia("(pointer: coarse)").matches ? "Tap to resume" : "Space or click to resume";
+}
+// The best poster known: the details page's (often the provider's larger one), else the playlist's artwork.
+function posterFor(item) {
+  const page = details.item;
+  if (page && details.posterUrl) {
+    if (item.kind === "Movies" && page === item) return details.posterUrl;
+    if (item.kind === "Series" && page.episodes && catalog.seriesKey(page) === catalog.seriesKey(item)) return details.posterUrl;
+  }
+  return item.kind === "Series" ? seriesCardFor(item)?.artworkUrl || item.artworkUrl : item.artworkUrl;
+}
+$("pause-card").addEventListener("click", () => player.togglePause());
+// The show an episode belongs to, with its episodes in order (as on its page). Cached for the current playlist.
+let seriesCardCache = null;
+function seriesCardFor(episode) {
+  const key = catalog.seriesKey(episode);
+  if (seriesCardCache?.source === channels && seriesCardCache.key === key) return seriesCardCache.card;
+  const card = catalog.cards(channels.filter((c) => c.kind === "Series" && catalog.seriesKey(c) === key), "")[0] ?? null;
+  seriesCardCache = { source: channels, key, card };
+  return card;
+}
+// An episode that plays to its end goes straight on to the next one; after the last, the show's page comes back.
+function playbackEnded() {
+  const finished = current;
+  if (!finished || !player.ended) return;
+  captureProgress();
+  if (finished.kind !== "Series" || finished.episodes) return;
+  const show = seriesCardFor(finished);
+  const i = show ? show.episodes.findIndex((e) => e.url === finished.url) : -1;
+  if (show && i >= 0 && i + 1 < show.episodes.length) {
+    const next = show.episodes[i + 1];
+    startPlayback(next, 0);
+    toast(next.seasonNumber != null && next.episodeNumber != null ? `▶  Up next: S${next.seasonNumber} E${next.episodeNumber}` : `▶  Up next: ${next.name}`);
+    return;
+  }
+  showLibrary();
+  if (!show) return;
+  if (details.visible && details.item?.episodes && catalog.seriesKey(details.item) === catalog.seriesKey(show)) { details.closeEpisodes(); details.refreshProgress(); }
+  else { detailsHistory.length = 0; currentDetails = null; openDetails({ card: show }); }
 }
 
 function captureProgress() {
@@ -510,18 +598,22 @@ function setExpanded(on) { if (on && !current) return; document.body.classList.t
 function toggleFullscreen() {
   if (!current) return;
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else if ($("stage").requestFullscreen) $("stage").requestFullscreen().then(() => screen.orientation?.lock?.("landscape").catch(() => {})).catch(() => toast("Fullscreen isn't available here."));
+  // The whole player goes full screen (not just the picture), so the controls can come back while paused.
+  else if ($("playback").requestFullscreen) $("playback").requestFullscreen().then(() => screen.orientation?.lock?.("landscape").catch(() => {})).catch(() => toast("Fullscreen isn't available here."));
   // iPhone Safari can only make the video element itself fullscreen.
   else if (!$("video").hidden && $("video").webkitEnterFullscreen) $("video").webkitEnterFullscreen();
   else toast("Fullscreen isn't available here.");
 }
-document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) screen.orientation?.unlock?.(); });
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement) screen.orientation?.unlock?.();
+  const on = !!document.fullscreenElement;
+  $("fullscreen-button").textContent = on ? "✕  Exit full screen" : "⛶  Fullscreen"; $("fullscreen-button").classList.toggle("active", on);
+});
 
 // Fullscreen / expanded playback hides the pointer after a short pause; any movement brings it back.
-let cursorTimer = 0;
 $("stage").addEventListener("pointermove", () => {
   $("stage").classList.remove("hide-cursor"); clearTimeout(cursorTimer);
-  if (document.fullscreenElement || document.body.classList.contains("expanded")) cursorTimer = setTimeout(() => $("stage").classList.add("hide-cursor"), 2000);
+  if ((document.fullscreenElement || document.body.classList.contains("expanded")) && !$("playback").classList.contains("paused")) cursorTimer = setTimeout(() => $("stage").classList.add("hide-cursor"), 2000);
 });
 
 // One clock: the time, pending resume seeks, and progress saved every ten seconds.
@@ -554,7 +646,7 @@ async function loadPlaylists() {
       const text = await fetchText(settings.playlists[order[n]], { signal: lifetime.signal, timeout: 60000 });
       if (version !== loadVersion) return;
       const added = [];
-      for (const c of catalog.parsePlaylist(text)) if (!seen.has(c.url)) { seen.add(c.url); c.favorite = isFavorite(c); merged.push(c); added.push(c); }
+      for (const c of catalog.parsePlaylist(text)) if (!seen.has(c.url)) { seen.add(c.url); c.favorite = isFavorite(c); c.playlistIndex = merged.length; merged.push(c); added.push(c); }
       languageIndex?.assign(added);
       if (loaded++ === 0) closeDetails();
       // Sorted A to Z once here, so the alphabetical views don't have to sort on every switch.

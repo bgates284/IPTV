@@ -12,6 +12,12 @@ import * as people from "./people.js";
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children.filter((c) => c != null)); return e; };
 const button = (text, onClick, cls = "btn") => { const b = el("button", { className: cls, type: "button", textContent: text }); b.addEventListener("click", onClick); return b; };
 const year = (date) => (date ?? "").slice(0, 4);
+// "2019-03-02" or "02 Mar 2019" as "Mar 2, 2019"; anything else as given.
+function airDate(text) {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  const date = iso ? new Date(+iso[1], +iso[2] - 1, +iso[3]) : new Date(text);
+  return Number.isNaN(date.getTime()) ? text : date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
 
 export class Details {
   constructor(root, { history, settings, onBack, onPlay, onResume, onFavorite, onPerson, onOpen, findInLibrary }) {
@@ -68,6 +74,7 @@ export class Details {
   }
   setPoster(url, label) {
     const fallback = () => this.poster.replaceChildren(label);
+    this.posterUrl = url || ""; // the best poster known for the page (the player's pause screen uses it too)
     if (!url) { fallback(); return; }
     const img = el("img", { alt: "", referrerPolicy: "no-referrer" });
     img.onerror = () => { if (this.posterFallback && img.dataset.fallback !== "1" && this.posterFallback !== url) { img.dataset.fallback = "1"; img.src = this.img(this.posterFallback); } else fallback(); };
@@ -312,32 +319,35 @@ export class Details {
       this.resume.classList.toggle("active", !!t.item); this.watch.classList.toggle("active", !t.item);
       this.watch.textContent = eps.some((e) => e.seasonNumber === 1 && e.episodeNumber === 1) ? "▶  Watch S1 E1" : "▶  Watch first available";
       this.watch.disabled = !eps.length;
+      this.refreshEpisodeTags();
     }
   }
 
-  // ---- Episode table --------------------------------------------------------------------------------------
+  // ---- Episode list -----------------------------------------------------------------------------------------
+  // Each episode is a card: a badge with the season and episode number, the title (with a Resume or Up next tag on
+  // the episode the show continues from), the description, and rating, air date and length on the right.
   showEpisodes() {
     const eps = this.item.episodes;
     const seasons = [...new Set(eps.map((e) => e.seasonNumber))].sort((a, b) => (a ?? Infinity) - (b ?? Infinity)).map(seasonLabel);
     this.seasonPicker = new Picker(el("div", { className: "picker" }), { onChange: () => this.fillTable(), align: "left" });
     this.seasonPicker.setChoices(seasons, "All seasons");
     if (seasons.length > 1) this.seasonPicker.selectChoice(seasons[0]);
-    this.table = el("tbody");
+    this.table = el("div", { className: "episode-list", role: "listbox", ariaLabel: "Episodes" });
     this.info = el("div", { className: "episode-info", textContent: "Select an episode for its details." });
-    const head = el("tr", {}, ...["Season", "Episode", "Title", "Description", "Rating", "Air date", "Minutes", "Cast"].map((h) => el("th", { textContent: h })));
-    this.tableWrap = el("div", { className: "episode-table-wrap" }, el("table", { className: "episodes-table" }, el("thead", {}, head), this.table));
+    this.summary = el("div", { className: "episodes-summary" });
+    this.tableWrap = el("div", { className: "episode-table-wrap" }, this.table);
     this.episodesPage = el("div", { className: "episodes" },
-      el("div", { className: "episodes-header" }, button("‹  Series details", () => this.closeEpisodes()), this.seasonPicker.el, button("▶  Play episode", () => this.playSelected())),
+      el("div", { className: "episodes-header" }, button("‹  Series details", () => this.closeEpisodes()), this.seasonPicker.el, button("▶  Play episode", () => this.playSelected()), this.summary),
       this.tableWrap, this.info);
     this.overview.hidden = true; this.overview.after(this.episodesPage);
     this.table.addEventListener("click", (e) => {
-      const tr = e.target.closest("tr"); if (!tr) return;
-      const i = Number(tr.dataset.i);
+      const row = e.target.closest(".ep-row"); if (!row) return;
+      const i = Number(row.dataset.i);
       // Touch has no double-click: tapping the selected episode again plays it.
       if (matchMedia("(pointer: coarse)").matches && i === this.selectedRow) { this.playSelected(); return; }
       this.selectRow(i);
     });
-    this.table.addEventListener("dblclick", (e) => { const tr = e.target.closest("tr"); if (tr) { this.selectRow(Number(tr.dataset.i)); this.playSelected(); } });
+    this.table.addEventListener("dblclick", (e) => { const row = e.target.closest(".ep-row"); if (row) { this.selectRow(Number(row.dataset.i)); this.playSelected(); } });
     this.tableWrap.tabIndex = 0;
     this.tableWrap.addEventListener("keydown", (e) => {
       if (e.key === "Enter") this.playSelected();
@@ -356,23 +366,38 @@ export class Details {
     const selected = this.seasonPicker.selected;
     this.rows = this.item.episodes.filter((e) => selected === "All seasons" || seasonLabel(e.seasonNumber) === selected);
     this.selectedRow = null;
+    this.resumeAt = resolveSeries(this.item, this.history.get(this.item));
     this.table.replaceChildren(...this.rows.map((ep, i) => this.row(ep, i)));
+    this.summary.textContent = `${this.item.name}   ·   ${this.rows.length === 1 ? "1 episode" : `${this.rows.length} episodes`}`;
     this.info.textContent = "Select an episode for its details.";
     this.watchRows();
   }
+  /** After watching: moves the Resume / Up next tag to the episode the show now continues from. */
+  refreshEpisodeTags() {
+    if (!this.table || !this.rows) return;
+    const before = this.resumeAt?.item, now = resolveSeries(this.item, this.history.get(this.item));
+    this.resumeAt = now;
+    this.rows.forEach((ep, i) => { if (ep !== before && ep !== now.item) return; const fresh = this.row(ep, i); this.table.children[i]?.replaceWith(fresh); this.observer?.observe(fresh); });
+    if (this.selectedRow != null) this.table.children[this.selectedRow]?.classList.add("selected");
+  }
   row(ep, i) {
-    const info = this.episodeInfo(ep);
-    const rating = info?.rating ? `${info.rating} / 10 (${info.ratingSource})` : this.metadata?.provider === "OMDb" && !info ? "Loading…" : "—";
-    const tr = el("tr", {},
-      el("td", { className: "sn", textContent: ep.seasonNumber ?? "?" }), el("td", { className: "en", textContent: ep.episodeNumber ?? "?" }),
-      el("td", { className: "ep", textContent: `S${ep.seasonNumber ?? "?"} E${ep.episodeNumber ?? "?"}` }),
-      el("td", { className: "ttl", textContent: info?.name || ep.episodeTitle || ep.name }),
-      el("td", { className: "desc" }, el("div", { textContent: info?.description || (this.metadata ? "No episode description available." : "Episode information unavailable.") })),
-      el("td", { className: "rt", textContent: rating }), el("td", { textContent: info?.airDate || "" }), el("td", { textContent: info?.runtime || "" }),
-      el("td", { textContent: info?.cast || "" }));
-    tr.dataset.i = i;
-    if (i === this.selectedRow) tr.classList.add("selected");
-    return tr;
+    const info = this.episodeInfo(ep), next = this.resumeAt?.item === ep;
+    const title = info?.name || ep.episodeTitle || ep.name;
+    const tag = next ? (this.resumeAt.position > 0 ? `▶  Resume ${formatTime(this.resumeAt.position)}` : "▶  Up next") : "";
+    const rating = info?.rating
+      ? el("div", { className: "ep-rating" }, el("span", { className: "star", textContent: "★" }), el("b", { textContent: info.rating }), el("small", { textContent: info.ratingSource }))
+      : this.metadata?.provider === "OMDb" && !info ? el("div", { className: "ep-rating loading", textContent: "Loading…" }) : null;
+    const row = el("div", { className: "ep-row" + (next ? " next" : ""), role: "option" },
+      el("div", { className: "ep-badge" }, el("small", { textContent: ep.seasonNumber == null ? "EP" : ep.seasonNumber === 0 ? "SPECIAL" : `S${ep.seasonNumber}` }), el("b", { textContent: ep.episodeNumber ?? "–" })),
+      el("div", { className: "ep-main" },
+        el("div", { className: "ep-title" }, el("span", { className: "ep-name", textContent: title }), tag ? el("span", { className: "ep-tag", textContent: tag }) : null),
+        el("div", { className: "ep-desc", textContent: info?.description || (this.metadata ? "No episode description available." : "Episode information unavailable.") })),
+      el("div", { className: "ep-meta" }, rating,
+        info?.airDate ? el("div", { textContent: airDate(info.airDate) }) : null,
+        info?.runtime ? el("div", { textContent: `${info.runtime} min` }) : null));
+    row.dataset.i = i;
+    if (i === this.selectedRow) row.classList.add("selected");
+    return row;
   }
   selectRow(i, scroll = false) {
     if (!this.rows?.[i]) return;

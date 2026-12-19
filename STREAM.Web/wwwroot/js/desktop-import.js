@@ -23,6 +23,7 @@ export async function importDesktop() {
     customThemes: (s.CustomThemes ?? []).map(camelTheme),
     favorites: [...new Set([...(current.favorites ?? []), ...(s.Favorites ?? [])])],
     liveLanguage: typeof s.LiveLanguage === "string" ? s.LiveLanguage : current.liveLanguage ?? "",
+    movieSort: s.MovieSort === "az" || s.MovieSort === "newest" ? s.MovieSort : current.movieSort ?? "newest",
   });
   if (data.watchHistory) {
     const history = load("watch-history", {});

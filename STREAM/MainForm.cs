@@ -64,6 +64,9 @@ public sealed class MainForm : Form
     private ModernButton? newsBack;
     private readonly RadioDirectory radio = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "radio"));
     private readonly RadioArtView radioArt = new() { Dock = DockStyle.Fill };
+    // A paused film or episode: its poster, title, season and episode in place of the picture (see PauseOverlay).
+    private readonly PauseOverlay pauseOverlay = new();
+    private ModernButton guideButton = null!, expandButton = null!, fullscreenButton = null!;
     // Optional music visuals while radio plays (Visuals button), in place of the station card.
     private readonly RadioVisualsHost radioVisuals = new() { Dock = DockStyle.Fill };
     private readonly ModernButton visualsButton = new() { Text = "♫  Visuals: Off", Width = 170, Visible = false, AccessibleName = "Radio visuals" };
@@ -132,7 +135,11 @@ public sealed class MainForm : Form
     private const string FavAll = "All", FavMovies = "Movies", FavShows = "Shows", FavLive = "Live & Radio";
     private string favoriteKind = FavAll;
     private readonly Dictionary<string, ModernButton> favoriteKindButtons = new();
-    private IEnumerable<ModernButton> HeaderToggles => ShelvesVisible ? shelfButtons.Values : view == "Favorites" ? favoriteKindButtons.Values : view == "Live TV" && inNews && newsBack != null ? new[] { newsBack } : Enumerable.Empty<ModernButton>();
+    // Movies: newest uploads first, or A to Z (remembered). Not offered on Recently watched, which goes by last watched.
+    private readonly ModernButton movieSort = new() { Width = 150, Visible = false, AccessibleName = "Movie order" };
+    private bool MovieSortShown => view == "Movies" && shelf != ShelfRecent;
+    private bool MoviesByNewest => MovieSortShown && settings.MovieSort != "az";
+    private IEnumerable<ModernButton> HeaderToggles => ShelvesVisible ? (MovieSortShown ? shelfButtons.Values.Append(movieSort) : shelfButtons.Values) : view == "Favorites" ? favoriteKindButtons.Values : view == "Live TV" && inNews && newsBack != null ? new[] { newsBack } : Enumerable.Empty<ModernButton>();
     // Fullscreen playback hides the pointer after a short pause; any movement brings it back.
     private readonly System.Windows.Forms.Timer cursorTimer = new() { Interval = 200 };
     private Point lastCursor; private DateTime lastCursorMove = DateTime.Now; private bool cursorHidden;
@@ -176,6 +183,9 @@ public sealed class MainForm : Form
         FormClosing += (_, _) => { CaptureProgress(); SaveWindowPlacement(); SaveSettings(); };
         Resize += (_, _) => ApplyResponsiveLayout();
         player.EnableKeyInput = false; player.EnableMouseInput = false;
+        // VLC raises these on its own thread; the work happens on the UI thread.
+        player.Paused += (_, _) => PostToUi(SyncPauseState); player.Playing += (_, _) => PostToUi(SyncPauseState);
+        player.Stopped += (_, _) => PostToUi(SyncPauseState); player.EndReached += (_, _) => PostToUi(OnPlaybackEnded);
         video.DoubleClick += (_, _) => ToggleImmersive(); radioArt.DoubleClick += (_, _) => ToggleImmersive();
         ticker.Tick += (_, _) =>
         {
@@ -279,6 +289,9 @@ public sealed class MainForm : Form
             b.SetBounds(0, 90, width, 38); b.AccessibleName = name + " favorites"; b.Visible = false;
             favoriteKindButtons[name] = b; libraryHeader.Controls.Add(b);
         }
+        movieSort.Click += (_, _) => { settings.MovieSort = settings.MovieSort == "az" ? "newest" : "az"; SaveSettings(); UpdateShelfHeader(); ApplyFilters(); grid.Focus(); };
+        windowTips.SetToolTip(movieSort, "Switch between newest uploads first and A to Z");
+        movieSort.SetBounds(0, 90, 150, 38); libraryHeader.Controls.Add(movieSort);
         newsBack = Button("‹  Live TV", 120, ExitNews); newsBack.SetBounds(0, 90, 120, 38); newsBack.Visible = false; libraryHeader.Controls.Add(newsBack);
         libraryHeader.Resize += (_, _) => LayoutLibraryHeader();
         categories.SetCategories(Array.Empty<string>());
@@ -316,21 +329,25 @@ public sealed class MainForm : Form
         visualsButton.Click += (_, _) => { int i = Array.IndexOf(VisualStyles, settings.RadioVisuals); settings.RadioVisuals = VisualStyles[(i + 1) % VisualStyles.Length]; SaveSettings(); ShowRadioVisuals(); };
         controls.Controls.Add(visualsButton);
         radioVisuals.KeyRequested += key => BeginInvoke(() => { if (key == "toggle" || key == "F11") ToggleImmersive(); else if (immersive) ToggleImmersive(); else if (fullscreen) SetFullscreen(); });
-        var guideButton = Button("Guide", 76, () => guide.Visible = !guide.Visible); var expandButton = Button("⛶  Expand", 110, SetFullscreen);
+        guideButton = Button("Guide", 76, () => guide.Visible = !guide.Visible); expandButton = Button("⛶  Expand", 110, SetFullscreen);
         controls.Controls.Add(guideButton); controls.Controls.Add(expandButton);
-        controls.Controls.Add(Button("Fullscreen", 110, ToggleImmersive));
+        fullscreenButton = Button("⛶  Fullscreen", 130, ToggleImmersive); controls.Controls.Add(fullscreenButton);
+        pauseOverlay.Click += (_, _) => { if (player.State == VLCState.Paused) player.SetPause(false); };
         // Controls grow to as many wrapped rows as the width needs; a small window hides the extras.
         controls.AutoSize = true; controls.AutoSizeMode = AutoSizeMode.GrowAndShrink; controls.MinimumSize = new Size(0, 48);
         controls.SizeChanged += (_, _) => FitSeekBar();
         compactPlayerHidden.AddRange(new Control[] { volumeLabel, volume, guideButton, expandButton });
         var guideText = Label("CHANNEL GUIDE\n\nNo programme data supplied.\n\nThis M3U source contains channel addresses only. XMLTV programme listings are not configured.", 11, Theme.Muted); guideText.Dock = DockStyle.Fill; guide.Controls.Add(guideText);
-        playback.Controls.Add(radioVisuals); playback.Controls.Add(radioArt); playback.Controls.Add(video); playback.Controls.Add(guide); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
+        playback.Controls.Add(pauseOverlay); playback.Controls.Add(radioVisuals); playback.Controls.Add(radioArt); playback.Controls.Add(video); playback.Controls.Add(guide); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
         SwitchView("Live TV"); ResumeLayout(true);
     }
     private void SwitchView(string name)
     {
         CloseDetailsViews();
         view = name; heading.Text = name; shelf = ShelfAll; inNews = false;
+        // Each section starts with an empty search; the pending (debounced) search for the old text is dropped.
+        if (search.Text.Length > 0) search.Text = "";
+        debounce.Stop();
         bool youTubeView = name == "YouTube", gamesView = name == "Games", musicView = name == "Music";
         youTubePanel.Visible = youTubeView; gamesPanel.Visible = gamesView; musicPanel.Visible = musicView;
         grid.Visible = libraryHeader.Visible = !youTubeView && !gamesView && !musicView;
@@ -357,6 +374,7 @@ public sealed class MainForm : Form
     {
         bool shelves = ShelvesVisible;
         foreach (var pair in shelfButtons) { pair.Value.Visible = shelves; pair.Value.Active = pair.Key == shelf; }
+        movieSort.Visible = MovieSortShown; movieSort.Text = settings.MovieSort == "az" ? "⇅  A – Z" : "⇅  Newest first";
         foreach (var pair in favoriteKindButtons) { pair.Value.Visible = view == "Favorites"; pair.Value.Active = pair.Key == favoriteKind; }
         if (newsBack != null) newsBack.Visible = view == "Live TV" && inNews;
         languageFilterShown = view == "Live TV" && !inNews && languageIndex != null; languages.Visible = languageFilterShown;
@@ -431,7 +449,7 @@ public sealed class MainForm : Form
             CaptureProgress();
             StopPlayerInBackground();
             pendingResume = null;
-            current = null;
+            current = null; pauseOverlay.Visible = false;
             now.Text = "Choose something to watch";
             pause.Text = "▶  Play";
             favorite.Text = "☆ Favorite";
@@ -464,17 +482,20 @@ public sealed class MainForm : Form
         var watched = new Dictionary<ChannelItem, DateTime>(ReferenceEqualityComparer.Instance);
         foreach (var card in cards) { var at = AnnotateProgress(card); if (at.HasValue) watched[card] = at.Value; }
         DateTime LastWatched(ChannelItem c) => watched.TryGetValue(c, out var at) ? at : DateTime.MinValue;
-        // Live TV, Movies, Series and Kids list A to Z (with the letter rail beside the scroll bar); Recently watched
-        // stays newest first.
-        bool alphabetical = view is "Live TV" or "Movies" or "Series" or "Kids" && !(ShelvesVisible && shelf == ShelfRecent);
+        // Live TV, Series and Kids list A to Z (with the letter rail beside the scroll bar); Movies list the last
+        // uploaded first unless A to Z is chosen; Recently watched stays newest first.
+        bool newest = MoviesByNewest;
+        bool alphabetical = view is "Live TV" or "Movies" or "Series" or "Kids" && !(ShelvesVisible && shelf == ShelfRecent) && !newest;
         IEnumerable<ChannelItem> shown = !ShelvesVisible || shelf == ShelfAll
-            ? alphabetical ? cards : cards.OrderByDescending(c => c.Episodes.Count > 0 ? LastWatched(c) : DateTime.MinValue)
+            ? alphabetical || newest ? cards : cards.OrderByDescending(c => c.Episodes.Count > 0 ? LastWatched(c) : DateTime.MinValue)
             : shelf == ShelfRecent
                 ? cards.Where(watched.ContainsKey).OrderByDescending(LastWatched)
                 : cards.Where(c => c.Favorite || c.Episodes.Any(e => e.Favorite));
+        if (newest) shown = LibrarySort.Newest(shown);
         if (view == "Live TV")
         {
-            // The News folder leads Live TV; a search also finds news channels by name.
+            // The News folder leads Live TV; a search also finds news channels by name. It stays pinned whatever
+            // language is chosen (the language filter is remembered, and News has its own countries inside).
             string text = search.Text.Trim();
             if (text.Length > 0)
             {
@@ -482,7 +503,7 @@ public sealed class MainForm : Form
                 shown = shown.Concat(newsChannels.Where(c => !playlistUrls.Contains(c.Url) && c.Name.Contains(text, StringComparison.OrdinalIgnoreCase)));
             }
             if (alphabetical) shown = LibrarySort.Order(shown);
-            if (category == "All categories" && languages.SelectedCategory == AllLanguages && (text.Length == 0 || "news".Contains(text, StringComparison.OrdinalIgnoreCase)))
+            if (category == "All categories" && (text.Length == 0 || "news".Contains(text, StringComparison.OrdinalIgnoreCase)))
             { newsFolder.Group = $"{newsChannels.Count:N0} free live news channels"; shown = shown.Prepend(newsFolder); }
         }
         else if (alphabetical) shown = LibrarySort.Order(shown);
@@ -748,6 +769,7 @@ public sealed class MainForm : Form
         current = channel; now.Text = channel.Name; favorite.Text = channel.Favorite ? "★ Favorited" : "☆ Favorite";
         // Radio has no picture: show the station card where the video would be.
         bool isRadio = channel.Kind == "Radio";
+        endHandledFor = null; pauseOverlay.Visible = false;
         video.Visible = !isRadio;
         if (isRadio) { radioArt.ShowStation(channel); radioVisuals.ShowStation(channel); radio.CountClick(channel.StationId); }
         ShowRadioVisuals();
@@ -781,10 +803,81 @@ public sealed class MainForm : Form
         }
         if (DateTime.UtcNow >= nextHistorySave || (player.State == VLCState.Ended && !endedRecorded))
         { CaptureProgress(); nextHistorySave = DateTime.UtcNow.AddSeconds(10); }
+        if (player.State == VLCState.Ended) { OnPlaybackEnded(); if (current == null) return; } // in case VLC's event was missed
+        SyncPauseState();
         seek.Enabled = player.IsSeekable;
         if (!seek.Capture) seek.Value = Math.Clamp((int)(player.Position*1000), 0, 1000);
         pause.Text = player.IsPlaying ? "Ⅱ  Pause" : "▶  Play";
         timing.Text = player.State == VLCState.Error ? "Playback failed" : player.Length > 0 ? $"{TimeSpan.FromMilliseconds(Math.Max(0, player.Time)):hh\\:mm\\:ss} / {TimeSpan.FromMilliseconds(player.Length):hh\\:mm\\:ss}" : player.State == VLCState.Opening || player.State == VLCState.Buffering ? "Connecting…" : "● LIVE";
+    }
+    private void PostToUi(Action action)
+    {
+        if (resourcesDisposed || IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(action); } catch (InvalidOperationException) { } // closing
+    }
+    // Paused: a film or episode shows its poster and title in place of the picture, and full screen brings back the
+    // controls (the timeline and the button out of full screen) until playback resumes.
+    private void SyncPauseState()
+    {
+        if (resourcesDisposed || IsDisposed) return;
+        bool paused = current != null && player.State == VLCState.Paused;
+        bool card = paused && current!.Kind is "Movies" or "Series";
+        if (card && !pauseOverlay.Visible) pauseOverlay.ShowItem(current!, PosterFor(current!), Math.Max(0, player.Time), Math.Max(0, player.Length));
+        else if (card) pauseOverlay.SetPosition(Math.Max(0, player.Time), Math.Max(0, player.Length)); // moved along the timeline
+        if (card != pauseOverlay.Visible)
+        {
+            playback.SuspendLayout();
+            pauseOverlay.Visible = card; if (card) pauseOverlay.BringToFront();
+            video.Visible = !card && current?.Kind != "Radio";
+            playback.ResumeLayout(true);
+        }
+        bool controls = !immersive || paused;
+        string fullscreenText = immersive ? "✕  Exit full screen" : "⛶  Fullscreen";
+        if (playerControls.Visible == controls && fullscreenButton.Text == fullscreenText) return;
+        playerControls.Visible = controls;
+        fullscreenButton.Text = fullscreenText; fullscreenButton.Width = S(immersive ? 170 : 130); fullscreenButton.Active = immersive;
+        ApplyResponsiveLayout();
+    }
+    // The best poster known for what is playing: the details page's (often the provider's larger one), else the
+    // playlist's artwork for the film or show.
+    private string PosterFor(ChannelItem item)
+    {
+        if (item.Kind == "Movies") return movieBrowser.Current == item && movieBrowser.PosterUrl.Length > 0 ? movieBrowser.PosterUrl : item.ArtworkUrl;
+        if (seriesBrowser.Current is { } open && SeriesCatalog.Key(open) == SeriesCatalog.Key(item) && seriesBrowser.PosterUrl.Length > 0) return seriesBrowser.PosterUrl;
+        return SeriesCardFor(item)?.ArtworkUrl is { Length: > 0 } art ? art : item.ArtworkUrl;
+    }
+    // The show an episode belongs to, with its episodes in order (as on its page). Cached for the current playlist.
+    private (List<ChannelItem> Source, string Key, ChannelItem? Card)? seriesCardCache;
+    private ChannelItem? SeriesCardFor(ChannelItem episode)
+    {
+        string key = SeriesCatalog.Key(episode);
+        if (seriesCardCache is { } cached && ReferenceEquals(cached.Source, channels) && cached.Key == key) return cached.Card;
+        var card = SeriesCatalog.Cards(channels.Where(c => c.Kind == "Series" && c.IsKids == episode.IsKids && SeriesCatalog.Key(c) == key), "").FirstOrDefault();
+        seriesCardCache = (channels, key, card);
+        return card;
+    }
+    // An episode that plays to its end goes straight on to the next one; after the last, the show's page comes back.
+    private ChannelItem? endHandledFor;
+    private void OnPlaybackEnded()
+    {
+        var finished = current;
+        if (resourcesDisposed || finished == null || player.State != VLCState.Ended || endHandledFor == finished) return;
+        endHandledFor = finished;
+        CaptureProgress();
+        if (finished.Kind != "Series" || finished.Episodes.Count > 0) return;
+        var show = SeriesCardFor(finished);
+        int index = show?.Episodes.FindIndex(e => e.Url == finished.Url) ?? -1;
+        if (show != null && index >= 0 && index + 1 < show.Episodes.Count)
+        {
+            var next = show.Episodes[index + 1];
+            StartPlayback(next, 0);
+            status.Text = next.SeasonNumber.HasValue && next.EpisodeNumber.HasValue ? $"▶  Up next: S{next.SeasonNumber} E{next.EpisodeNumber}" : "▶  Up next: " + next.Name;
+            return;
+        }
+        ShowLibrary();
+        if (show == null) return;
+        if (seriesBrowser.Visible && seriesBrowser.Current is { } open && SeriesCatalog.Key(open) == SeriesCatalog.Key(show)) seriesBrowser.ShowOverview();
+        else { detailsHistory.Clear(); currentDetails = null; OpenDetails(new DetailsPage(seriesBrowser, show, null), reload: true); }
     }
     private void CaptureProgress()
     {
@@ -815,7 +908,7 @@ public sealed class MainForm : Form
                 string data = await http.GetStringAsync(settings.Playlists[order[n]], lifetime.Token);
                 var parsed = await Task.Run(() => ParsePlaylist(data), lifetime.Token);
                 if (version != loadVersion || IsDisposed) return;
-                foreach (var c in parsed) if (seen.Add(c.Url)) { c.Favorite = IsFavorite(c); merged.Add(c); }
+                foreach (var c in parsed) if (seen.Add(c.Url)) { c.Favorite = IsFavorite(c); c.PlaylistIndex = merged.Count; merged.Add(c); }
                 // Sorted A–Z once, off the UI thread, so the alphabetical views don't have to sort on every switch.
                 var snapshot = merged.ToList();
                 var index = languageIndex;
@@ -896,7 +989,7 @@ public sealed class MainForm : Form
         if (at != lastCursor) { lastCursor = at; lastCursorMove = DateTime.Now; }
         var surface = video.Visible ? (Control)video : radioArt;
         bool overVideo = playback.Visible && surface.Visible && surface.RectangleToScreen(surface.ClientRectangle).Contains(at);
-        bool hide = (immersive || fullscreen) && overVideo && ActiveForm == this && DateTime.Now - lastCursorMove > TimeSpan.FromSeconds(2);
+        bool hide = (immersive || fullscreen) && overVideo && player.State != VLCState.Paused && ActiveForm == this && DateTime.Now - lastCursorMove > TimeSpan.FromSeconds(2);
         if (hide == cursorHidden) return;
         cursorHidden = hide;
         if (hide) Cursor.Hide(); else Cursor.Show();
@@ -1048,7 +1141,8 @@ public sealed class MainForm : Form
             Bounds = immersiveRestoreBounds;
             WindowState = immersiveRestoreState;
         }
-        playerHeader.Visible = playerControls.Visible = !immersive;
+        playerHeader.Visible = !immersive;
+        SyncPauseState(); // full screen hides the controls unless paused
         guide.Visible = !immersive && restoreGuide;
         playback.ResumeLayout(true); ResumeLayout(true);
         ApplyResponsiveLayout();
@@ -1089,6 +1183,8 @@ public sealed class MainForm : Form
             playerHeader.Height = S(compactPlayer ? 44 : 48);
             playerControls.Padding = new Padding(S(12), S(6), S(8), S(4));
             foreach (var c in compactPlayerHidden) c.Visible = !compactPlayer;
+            // Full screen shows the controls only while paused: the timeline and the way out, not Guide or Expand.
+            guideButton.Visible = expandButton.Visible = !compactPlayer && !immersive;
             if (compactPlayer && guide.Visible) guide.Visible = false;
         }
         finally { ResumeLayout(true); applyingLayout = false; }

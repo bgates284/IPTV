@@ -29,6 +29,8 @@ export function loadSettings() {
     visuals: ["off", "psychedelic", "spectrum", "oscilloscope", "rings"].includes(s.visuals) ? s.visuals : "off",
     // Live TV language filter; empty for all languages.
     liveLanguage: typeof s.liveLanguage === "string" ? s.liveLanguage : "",
+    // Movies order: "newest" (last uploaded first) or "az".
+    movieSort: s.movieSort === "az" ? "az" : "newest",
   };
 }
 export function saveSettings(settings) {

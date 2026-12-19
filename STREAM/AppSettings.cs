@@ -13,4 +13,5 @@ public class AppSettings
     public bool WindowMaximized { get; set; }
     public string LiveLanguage { get; set; } = ""; // Live TV language filter; empty for all languages
     public string RadioVisuals { get; set; } = "off"; // music visuals while radio plays: off, psychedelic, spectrum, oscilloscope or rings
+    public string MovieSort { get; set; } = "newest"; // Movies order: "newest" (last uploaded first) or "az"
 }

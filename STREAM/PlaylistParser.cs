@@ -32,7 +32,7 @@ internal static class PlaylistParser
                 for (int i = 0; i < info.Length; i++) { if (info[i] == '"') quoted = !quoted; if (info[i] == ',' && !quoted) { comma = i; break; } }
                 // Infer media type from the original group, before condensing its display category.
                 string kind = Regex.IsMatch(group, "series|seasons|episodes", RegexOptions.IgnoreCase) || uri.AbsolutePath.Contains("/series/", StringComparison.OrdinalIgnoreCase) ? "Series" : Regex.IsMatch(group, "movies|vod|cinema", RegexOptions.IgnoreCase) || uri.AbsolutePath.Contains("/movie/", StringComparison.OrdinalIgnoreCase) ? "Movies" : "Live TV";
-                var item = new ChannelItem { Name = comma >= 0 ? info[(comma+1)..].Trim() : "Untitled channel", Group = RootCategory(group), IsKids = IsKidsCategory(group), SourceGroup = group, ArtworkUrl = artwork, Url = line, Kind = kind, TvgId = Attribute(info, "tvg-id") };
+                var item = new ChannelItem { Name = comma >= 0 ? info[(comma+1)..].Trim() : "Untitled channel", Group = RootCategory(group), IsKids = IsKidsCategory(group), SourceGroup = group, ArtworkUrl = artwork, Url = line, Kind = kind, TvgId = Attribute(info, "tvg-id"), StreamId = StreamIdOf(uri), PlaylistIndex = result.Count };
                 SeriesCatalog.Enrich(item, Attribute(info, "series-name"), Attribute(info, "season-number"), Attribute(info, "episode-number"));
                 result.Add(item);
             }
@@ -40,6 +40,10 @@ internal static class PlaylistParser
         }
         return result;
     }
+    // Xtream-style servers name each stream by a number they hand out in order (".../movie/user/pass/123456.mkv"),
+    // so a higher number was uploaded later. -1 when the address has no such number.
+    private static readonly Regex StreamNumber = new(@"/(\d{1,12})(?:\.[A-Za-z0-9]{2,5})?$", RegexOptions.Compiled);
+    internal static long StreamIdOf(Uri uri) => StreamNumber.Match(uri.AbsolutePath) is { Success: true } m && long.TryParse(m.Groups[1].Value, out long id) ? id : -1;
     private static string Attribute(string info, string name) => Regex.Match(info, "(?:^|\\s)" + Regex.Escape(name) + "\\s*=\\s*\"([^\"]*)\"", RegexOptions.IgnoreCase).Groups[1].Value;
 }
 
@@ -76,6 +80,10 @@ public sealed class ChannelItem
     public int? EpisodeNumber { get; set; }
     public List<ChannelItem> Episodes { get; set; } = new();
     public string StationId { get; set; } = ""; // Radio Browser station id, used to report plays.
+    /// <summary>The server's number for the stream (higher is newer on Xtream-style servers); -1 when unknown.</summary>
+    public long StreamId { get; set; } = -1;
+    /// <summary>Position in the merged playlists; later entries count as newer when there is no stream number.</summary>
+    public int PlaylistIndex { get; set; }
     public string ResumeSummary { get; set; } = "";
     public double Progress { get; set; } // 0..1 watched fraction for the card progress bar; 0 hides it.
     public string CardTitle => Episodes.Count == 0 && EpisodeNumber.HasValue ? $"E{EpisodeNumber:00}  ·  {(EpisodeTitle.Length > 0 ? EpisodeTitle : SeriesTitle)}" : Name;
@@ -126,6 +134,9 @@ internal static class LibrarySort
             if (Compare(list[i-1], list[i]) > 0) { list.Sort(Compare); break; }
         return list;
     }
+    /// <summary>Newest first: by the server's stream number, then by playlist position (later is newer).</summary>
+    internal static List<ChannelItem> Newest(IEnumerable<ChannelItem> items) =>
+        items.OrderByDescending(c => c.StreamId).ThenByDescending(c => c.PlaylistIndex).ToList();
 }
 
 internal static class LibraryFilter

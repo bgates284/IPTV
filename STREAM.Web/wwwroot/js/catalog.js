@@ -47,7 +47,7 @@ export function parsePlaylist(data) {
       const item = newItem({
         name: comma >= 0 ? info.slice(comma + 1).trim() || "Untitled channel" : "Untitled channel",
         group: rootCategory(group), isKids: isKidsCategory(group), sourceGroup: group, artworkUrl: artwork, url: line, kind,
-        tvgId: attribute(info, "tvg-id"),
+        tvgId: attribute(info, "tvg-id"), streamId: streamIdOf(url), playlistIndex: result.length,
       });
       enrichSeries(item, attribute(info, "series-name"), attribute(info, "season-number"), attribute(info, "episode-number"));
       result.push(item);
@@ -57,6 +57,11 @@ export function parsePlaylist(data) {
   return result;
 }
 
+// Xtream-style servers name each stream by a number they hand out in order (".../movie/user/pass/123456.mkv"),
+// so a higher number was uploaded later. -1 when the address has no such number.
+const STREAM_NUMBER = /\/(\d{1,12})(?:\.[A-Za-z0-9]{2,5})?$/;
+function streamIdOf(url) { const m = url.pathname.match(STREAM_NUMBER); return m ? Number(m[1]) : -1; }
+
 const NO_LANGUAGES = Object.freeze([]);
 export function newItem(fields) {
   return {
@@ -65,6 +70,9 @@ export function newItem(fields) {
     // tvgId: the playlist's tvg-id, e.g. "CNN.us@SD" (iptv-org channel and feed). languages: of a live channel
     // (see languages.js); empty when unknown.
     tvgId: "", languages: NO_LANGUAGES,
+    // streamId: the server's number for the stream (higher is newer on Xtream-style servers), -1 when unknown.
+    // playlistIndex: position in the merged playlists; later entries count as newer when there is no number.
+    streamId: -1, playlistIndex: 0,
     resumeSummary: "", progress: 0, ...fields,
   };
 }
@@ -181,6 +189,10 @@ export function order(items) {
   for (let i = 1; i < list.length; i++)
     if (compareOrder(list[i - 1], list[i]) > 0) { list.sort(compareOrder); break; }
   return list;
+}
+/** Newest first: by the server's stream number, then by playlist position (later is newer). */
+export function newest(items) {
+  return items.slice().sort((a, b) => (b.streamId ?? -1) - (a.streamId ?? -1) || (b.playlistIndex ?? 0) - (a.playlistIndex ?? 0));
 }
 
 // ---- Movies ---------------------------------------------------------------------------------------------
