@@ -26,6 +26,7 @@
     <EmbeddedResource Include="Assets\stream.ico" LogicalName="Stream.AppIcon" />
     <!-- Still Life, Headcount, Rebound and Showdown (3D) are web pages shared with STREAM.Web; the desktop app shows them in WebView2. The files
          travel inside the single-file exe and are extracted with the rest of its content at start-up. -->
+    <Content Include="..\STREAM.Web\wwwroot\games\shared\**\*" Link="games\shared\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\still-life\**\*" Link="games\still-life\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\headcount\**\*" Link="games\headcount\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\rebound\**\*" Link="games\rebound\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

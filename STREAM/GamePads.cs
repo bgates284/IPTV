@@ -1,0 +1,121 @@
+using Windows.Gaming.Input;
+
+namespace STREAM;
+
+/// <summary>Buttons of a game controller, in the layout printed on a Stadia or Xbox pad.</summary>
+[Flags]
+internal enum Pad
+{
+    None = 0, Up = 1, Down = 2, Left = 4, Right = 8,
+    A = 16, B = 32, X = 64, Y = 128, L1 = 256, R1 = 512, Start = 1024, Select = 2048,
+    Directions = Up | Down | Left | Right,
+}
+
+/// <summary>
+/// Game controllers, wired or Bluetooth, through Windows.Gaming.Input. Xbox-style pads are read through Gamepad;
+/// anything else (the Stadia controller is a plain HID gamepad) through RawGameController, using the layout SDL and
+/// Chromium use for it: buttons 0–3 A B X Y, 4–5 L1 R1, 9 Start (≡), 10 Select (⋯), a D-pad switch and the left
+/// stick on axes 0 and 1. Controllers are numbered in the order they were connected: the first is player 1.
+/// </summary>
+internal static class GamePads
+{
+    private sealed class Slot
+    {
+        public required RawGameController Raw;
+        public Gamepad? Xbox;
+        public bool[] Buttons = Array.Empty<bool>();
+        public GameControllerSwitchPosition[] Switches = Array.Empty<GameControllerSwitchPosition>();
+        public double[] Axes = Array.Empty<double>();
+        /// <summary>Axes read 0 until the controller sends its first report; they count only once a stick has been seen centred.</summary>
+        public bool AxesLive;
+    }
+
+    // Raw button numbers for each Pad button (see the summary). Edit here if a controller reports a different layout.
+    private static readonly (int Index, Pad Button)[] RawButtons =
+        { (0, Pad.A), (1, Pad.B), (2, Pad.X), (3, Pad.Y), (4, Pad.L1), (5, Pad.R1), (9, Pad.Start), (10, Pad.Select) };
+
+    private static readonly List<Slot> slots = new();
+    private static bool started;
+
+    /// <summary>Starts watching for controllers. Windows lists the ones already connected only after something subscribes.</summary>
+    public static void Start()
+    {
+        if (started) return;
+        started = true;
+        try
+        {
+            RawGameController.RawGameControllerAdded += (_, c) => Add(c);
+            RawGameController.RawGameControllerRemoved += (_, c) => { lock (slots) slots.RemoveAll(s => s.Raw == c); };
+            foreach (var c in RawGameController.RawGameControllers) Add(c);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or TypeLoadException or PlatformNotSupportedException) { }
+    }
+
+    private static void Add(RawGameController c)
+    {
+        if (c.ButtonCount < 4) return; // headsets and other devices with a button or two
+        lock (slots)
+        {
+            if (slots.Any(s => s.Raw == c)) return;
+            slots.Add(new Slot
+            {
+                Raw = c, Xbox = Gamepad.FromGameController(c),
+                Buttons = new bool[c.ButtonCount], Switches = new GameControllerSwitchPosition[c.SwitchCount], Axes = new double[c.AxisCount],
+            });
+        }
+    }
+
+    /// <summary>How many controllers are connected.</summary>
+    public static int Count { get { Start(); lock (slots) return slots.Count; } }
+
+    /// <summary>What player <paramref name="player"/>'s controller (0 = the first) is pressing now; None if there is no such controller.</summary>
+    public static Pad Read(int player)
+    {
+        Start();
+        Slot? s;
+        lock (slots) s = player < slots.Count ? slots[player] : null;
+        if (s == null) return Pad.None;
+        try { return s.Xbox != null ? ReadXbox(s.Xbox.GetCurrentReading()) : ReadRaw(s); }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ObjectDisposedException) { return Pad.None; }
+    }
+
+    private static Pad ReadXbox(GamepadReading r)
+    {
+        var b = r.Buttons; Pad p = Pad.None;
+        if (b.HasFlag(GamepadButtons.A)) p |= Pad.A; if (b.HasFlag(GamepadButtons.B)) p |= Pad.B;
+        if (b.HasFlag(GamepadButtons.X)) p |= Pad.X; if (b.HasFlag(GamepadButtons.Y)) p |= Pad.Y;
+        if (b.HasFlag(GamepadButtons.LeftShoulder)) p |= Pad.L1; if (b.HasFlag(GamepadButtons.RightShoulder)) p |= Pad.R1;
+        if (b.HasFlag(GamepadButtons.Menu)) p |= Pad.Start; if (b.HasFlag(GamepadButtons.View)) p |= Pad.Select;
+        if (b.HasFlag(GamepadButtons.DPadUp) || r.LeftThumbstickY > 0.5) p |= Pad.Up;
+        if (b.HasFlag(GamepadButtons.DPadDown) || r.LeftThumbstickY < -0.5) p |= Pad.Down;
+        if (b.HasFlag(GamepadButtons.DPadLeft) || r.LeftThumbstickX < -0.5) p |= Pad.Left;
+        if (b.HasFlag(GamepadButtons.DPadRight) || r.LeftThumbstickX > 0.5) p |= Pad.Right;
+        return p;
+    }
+
+    private static Pad ReadRaw(Slot s)
+    {
+        s.Raw.GetCurrentReading(s.Buttons, s.Switches, s.Axes);
+        Pad p = Pad.None;
+        foreach (var (index, button) in RawButtons) if (index < s.Buttons.Length && s.Buttons[index]) p |= button;
+        if (s.Switches.Length > 0)
+        {
+            var d = s.Switches[0];
+            if (d is GameControllerSwitchPosition.Up or GameControllerSwitchPosition.UpLeft or GameControllerSwitchPosition.UpRight) p |= Pad.Up;
+            if (d is GameControllerSwitchPosition.Down or GameControllerSwitchPosition.DownLeft or GameControllerSwitchPosition.DownRight) p |= Pad.Down;
+            if (d is GameControllerSwitchPosition.Left or GameControllerSwitchPosition.UpLeft or GameControllerSwitchPosition.DownLeft) p |= Pad.Left;
+            if (d is GameControllerSwitchPosition.Right or GameControllerSwitchPosition.UpRight or GameControllerSwitchPosition.DownRight) p |= Pad.Right;
+        }
+        if (s.Axes.Length >= 2)
+        {
+            double x = s.Axes[0] * 2 - 1, y = s.Axes[1] * 2 - 1; // 0..1 with 0.5 at rest
+            if (!s.AxesLive && Math.Abs(x) < 0.3 && Math.Abs(y) < 0.3) s.AxesLive = true;
+            if (s.AxesLive)
+            {
+                if (x < -0.5) p |= Pad.Left; else if (x > 0.5) p |= Pad.Right;
+                if (y < -0.5) p |= Pad.Up; else if (y > 0.5) p |= Pad.Down;
+            }
+        }
+        return p;
+    }
+}

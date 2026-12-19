@@ -4,7 +4,7 @@ using LibVLCSharp.WinForms;
 
 namespace STREAM;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly LibVLC vlc;
     private readonly MediaPlayer player;
@@ -91,17 +91,17 @@ public sealed class MainForm : Form
     // Games: a picker of built-in games; the chosen game runs in the library area until Esc or "Games".
     private static readonly GameInfo[] GameList =
     {
-        new("Rally", "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", "↑ ↓  move   ·   P  pause   ·   Esc  back", () => new RallyGame(), RallyGame.Preview),
-        new("Stackfall", "Rotate and drop falling blocks to clear full rows. It gets faster every level.", "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back", () => new StackfallGame(), StackfallGame.Preview),
-        new("Signal Orbit", "Orbit the broadcast tower, hop between rings, catch signals and dodge the static.", "↑ ↓  change ring   ·   P  pause   ·   Esc  back", () => new SignalOrbitGame(), SignalOrbitGame.Preview),
-        new("Coil", "Steer a growing line of light to eat signals. Golden bonuses are worth more the faster you reach them.", "Arrows  steer   ·   P  pause   ·   Esc  back", () => new CoilGame(), CoilGame.Preview),
-        new("Shatter", "Break every brick with the ball. Tough bricks take two hits; catch falling power-ups.", "← →  or mouse  move   ·   Space  launch   ·   P  pause   ·   Esc  back", () => new ShatterGame(), ShatterGame.Preview),
-        new("Drift", "Fly through a field of rocks and blast them apart. Big rocks split into faster small ones.", "← →  turn   ·   ↑  thrust   ·   Space  fire   ·   P  pause   ·   Esc  back", () => new DriftGame(), DriftGame.Preview),
-        new("Nightline", "Run the rooftops of a city at night. Jump the gaps, double-jump in the air, dodge vents, grab signals.", "Space or ↑  jump (twice to double-jump)   ·   P  pause   ·   Esc  back", () => new NightlineGame(), NightlineGame.Preview),
-        new("Still Life", "Time moves only when you move. Freeze, read the bullets in the air, then clear each room. Throw an empty gun to stun.", "WASD or arrows  move   ·   Mouse  aim   ·   Click  shoot   ·   Right-click or Q  throw   ·   E  swap gun   ·   V  view: overhead, first or third person (the mouse looks around; Esc or P frees it)   ·   P  pause   ·   Esc  back", () => new WebGameHost("Still Life", "still-life/index.html"), StillLifeTile.Preview),
-        new("Headcount", "Lead a squad down a neon city road at night. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", "← →  or mouse  steer   ·   P  pause   ·   Esc  back", () => new WebGameHost("Headcount", "headcount/index.html"), HeadcountTile.Preview),
-        new("Rebound", "Neon dodgeball against the Vanguard. Hit them to knock them out, catch their throws to bring a teammate back, block with a ball and charge up a power shot. Win two rounds to take each match.", "WASD or arrows  move   ·   Mouse  aim   ·   Click  throw (hold to power up)   ·   Space or right-click  catch or block   ·   Shift  dodge   ·   P  pause   ·   Esc  back", () => new WebGameHost("Rebound", "rebound/index.html"), ReboundTile.Preview),
-        new("Showdown", "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block (time it to parry)   ·   U  Overdrive   ·   P  pause   ·   Esc  back", () => new WebGameHost("Showdown", "showdown/index.html"), ShowdownTile.Preview),
+        new("Rally", "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", "↑ ↓  move   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W S", () => new RallyGame(), RallyGame.Preview),
+        new("Stackfall", "Rotate and drop falling blocks to clear full rows. It gets faster every level.", "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: D-pad move, Ⓐ rotate, Ⓧ drop   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D, F rotate, H drop", () => new StackfallGame(), StackfallGame.Preview),
+        new("Signal Orbit", "Orbit the broadcast tower, hop between rings, catch signals and dodge the static.", "↑ ↓  change ring   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: ↑ or Ⓐ out, ↓ or Ⓑ in   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W out, S in", () => new SignalOrbitGame(), SignalOrbitGame.Preview),
+        new("Coil", "Steer a growing line of light to eat signals. Golden bonuses are worth more the faster you reach them.", "Arrows  steer   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D", () => new CoilGame(), CoilGame.Preview),
+        new("Shatter", "Break every brick with the ball. Tough bricks take two hits; catch falling power-ups.", "← →  or mouse  move   ·   Space  launch   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: ← → move, Ⓐ launch   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard A D, F launch", () => new ShatterGame(), ShatterGame.Preview),
+        new("Drift", "Fly through a field of rocks and blast them apart. Big rocks split into faster small ones.", "← →  turn   ·   ↑  thrust   ·   Space  fire   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: ← → turn, ↑ or Ⓑ thrust, Ⓐ fire   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard A D turn, W thrust, F fire", () => new DriftGame(), DriftGame.Preview),
+        new("Nightline", "Run the rooftops of a city at night. Jump the gaps, double-jump in the air, dodge vents, grab signals.", "Space or ↑  jump (twice to double-jump)   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: Ⓐ jump   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W or F jump", () => new NightlineGame(), NightlineGame.Preview),
+        new("Still Life", "Time moves only when you move. Freeze, read the bullets in the air, then clear each room. Throw an empty gun to stun.", "WASD or arrows  move   ·   Mouse  aim   ·   Click  shoot   ·   Right-click or Q  throw   ·   E  swap gun   ·   V  view: overhead, first or third person (the mouse looks around; Esc or P frees it)   ·   P  pause   ·   Esc  back\nController: left stick move, right stick aim, Ⓐ shoot, Ⓑ throw, Ⓧ swap, ⋯ view   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", () => new WebGameHost("Still Life", "still-life/index.html"), StillLifeTile.Preview),
+        new("Headcount", "Lead a squad down a neon city road at night. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", "← →  or mouse  steer   ·   P  pause   ·   Esc  back\nController: stick steer, Start pause, Ⓑ back   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", () => new WebGameHost("Headcount", "headcount/index.html"), HeadcountTile.Preview),
+        new("Rebound", "Neon dodgeball against the Vanguard. Hit them to knock them out, catch their throws to bring a teammate back, block with a ball and charge up a power shot. Win two rounds to take each match.", "WASD or arrows  move   ·   Mouse  aim   ·   Click  throw (hold to power up)   ·   Space or right-click  catch or block   ·   Shift  dodge   ·   P  pause   ·   Esc  back\nController: stick move, Ⓐ throw (hold), Ⓑ catch, Ⓧ dodge   ·   2 players together: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard arrows, , catch, . throw, / dodge", () => new WebGameHost("Rebound", "rebound/index.html"), ReboundTile.Preview),
+        new("Showdown", "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block (time it to parry)   ·   U  Overdrive   ·   P  pause   ·   Esc  back\nController: stick move, Ⓧ punch, Ⓐ kick, Ⓨ special, R2 Overdrive   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the title screen", () => new WebGameHost("Showdown", "showdown/index.html"), ShowdownTile.Preview),
     };
     private readonly BufferedPanel gamesPanel = new() { Dock = DockStyle.Fill, Visible = false, BackColor = Theme.Background };
     private readonly GamesMenu gamesMenu = new(GameList) { Dock = DockStyle.Fill };
@@ -142,6 +142,7 @@ public sealed class MainForm : Form
     private IEnumerable<ModernButton> HeaderToggles => ShelvesVisible ? (MovieSortShown ? shelfButtons.Values.Append(movieSort) : shelfButtons.Values) : view == "Favorites" ? favoriteKindButtons.Values : view == "Live TV" && inNews && newsBack != null ? new[] { newsBack } : Enumerable.Empty<ModernButton>();
     // Fullscreen playback hides the pointer after a short pause; any movement brings it back.
     private readonly System.Windows.Forms.Timer cursorTimer = new() { Interval = 200 };
+    private readonly TrackBar volumeSlider = new() { Minimum = 0, Maximum = 100, Value = 80, TickStyle = TickStyle.None, Width = 95, Height = 34, AccessibleName = "Volume" };
     private Point lastCursor; private DateTime lastCursorMove = DateTime.Now; private bool cursorHidden;
     private static readonly string[] NavNames = { "Live TV", "Movies", "Series", "Radio", "Music", "Kids", "Favorites", "YouTube", "Games", "Settings" };
     private static readonly string[] NavIcons = { "◉", "▶", "▤", "♫", "♪", "☺", "★", "▷", "◆", "⚙" };
@@ -211,6 +212,7 @@ public sealed class MainForm : Form
         seriesBrowser.ResumeRequested += StartPlayback; seriesBrowser.FavoriteRequested += ToggleFavorite;
         grid.PlayRequested += SelectCard; grid.FavoriteRequested += ToggleFavorite; grid.LeftEdgeReached += FocusMenu;
         cursorTimer.Tick += (_, _) => UpdateCursor(); cursorTimer.Start();
+        StartControllerNavigation();
         KeyDown += (_, e) =>
         {
             if (search.ContainsFocus || categories.ContainsFocus) return;
@@ -321,7 +323,7 @@ public sealed class MainForm : Form
         pause.Click += (_, _) => { if (current != null) { if (player.State == VLCState.Ended || player.State == VLCState.Stopped || player.State == VLCState.Error) Play(current); else player.Pause(); } };
         controls.Controls.Add(pause); controls.Controls.Add(seek); timing.Size = new Size(125, 38); controls.Controls.Add(timing);
         seek.Scroll += (_, _) => { if (player.IsSeekable) player.Position = seek.Value/1000f; };
-        var volume = new TrackBar { Minimum = 0, Maximum = 100, Value = 80, TickStyle = TickStyle.None, Width = 95, Height = 34, AccessibleName = "Volume" };
+        var volume = volumeSlider;
         volume.Scroll += (_, _) => player.Volume = volume.Value;
         var volumeLabel = Label("VOL", 9, Theme.Muted); volumeLabel.Size = new Size(34, 38); controls.Controls.Add(volumeLabel); controls.Controls.Add(volume);
         favorite.Click += (_, _) => { if (current != null) ToggleFavorite(current); }; controls.Controls.Add(favorite);
@@ -776,7 +778,7 @@ public sealed class MainForm : Form
         SuspendLayout(); library.Visible = false; playback.Visible = true; ResumeLayout(true);
         ApplyResponsiveLayout();
         using var media = new Media(vlc, channel.Url, FromType.FromLocation);
-        player.Play(media); player.Volume = 80;
+        player.Play(media); player.Volume = volumeSlider.Value;
     }
     // While something plays (a channel, a film, an episode or radio), Windows keeps the display on and doesn't sleep.
     // The request belongs to the UI thread, which is where the ticker runs; it is dropped as soon as playback stops.
@@ -1007,6 +1009,7 @@ public sealed class MainForm : Form
         activeGame = info.Create(); activeGame.Dock = DockStyle.Fill;
         // Deferred: the request arrives inside a WebView2 callback, and leaving disposes that WebView2.
         if (activeGame is WebGameHost web) web.BackRequested += (_, _) => BeginInvoke(() => { if (activeGame == web) ShowGamesMenu(); });
+        if (activeGame is GameBase game) game.BackRequested += (_, _) => BeginInvoke(() => { if (activeGame == game) ShowGamesMenu(); });
         gameView.Controls.Add(activeGame); activeGame.BringToFront();
         gameTitle.Text = info.Title; gameHelp.Text = info.Help;
         foreach (Control c in gamesPanel.Controls) if (c is BufferedPanel header && header.Dock == DockStyle.Top) header.Visible = false;
@@ -1336,7 +1339,7 @@ public sealed class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !resourcesDisposed) { resourcesDisposed = true; lifetime.Cancel(); metadataClient.Dispose(); omdbClient.Dispose(); people.Dispose(); languageDirectory.Dispose(); bannerImages.Dispose(); radioRequest?.Cancel(); radioRequest?.Dispose(); radio.Dispose(); news.Dispose(); youTube.Dispose(); activeGame?.Dispose(); cursorTimer.Dispose(); if (cursorHidden) Cursor.Show(); windowTips.Dispose(); ticker.Dispose(); debounce.Dispose(); video.MediaPlayer = null; WaitForStop(); player.Dispose(); vlc.Dispose(); http.Dispose(); lifetime.Dispose(); }
+        if (disposing && !resourcesDisposed) { resourcesDisposed = true; lifetime.Cancel(); metadataClient.Dispose(); omdbClient.Dispose(); people.Dispose(); languageDirectory.Dispose(); bannerImages.Dispose(); radioRequest?.Cancel(); radioRequest?.Dispose(); radio.Dispose(); news.Dispose(); youTube.Dispose(); activeGame?.Dispose(); cursorTimer.Dispose(); padTimer.Dispose(); if (cursorHidden) Cursor.Show(); windowTips.Dispose(); ticker.Dispose(); debounce.Dispose(); video.MediaPlayer = null; WaitForStop(); player.Dispose(); vlc.Dispose(); http.Dispose(); lifetime.Dispose(); }
         base.Dispose(disposing);
     }
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();

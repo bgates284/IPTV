@@ -2,6 +2,7 @@
 // P to pause, automatic pause when hidden or unfocused) and eleven games. Best scores persist locally.
 import { colors } from "./theme.js";
 import { load, save } from "./store.js";
+import { createPads } from "../games/shared/pads.js";
 
 // ---- Scores ---------------------------------------------------------------------------------------------
 const scores = load("games", {});
@@ -37,52 +38,131 @@ function say(g, text, size, bold, color, y, width, x = 0, align = "center") {
 function poly(g, pts) { g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); }
 
 // ---- Base -----------------------------------------------------------------------------------------------
+// Player 1 plays with the keyboard, the mouse or touch and the first controller. A second player joins on the start
+// screen (Ⓐ on a second controller, or 2 on the keyboard) and plays with that controller or W A S D with F, G and H.
+const PAD_BUTTONS = ["up", "down", "left", "right", "a", "b", "x", "y", "l1", "r1", "select"];
+const P2_KEYS = { w: "up", s: "down", a: "left", d: "right", f: "a", g: "b", h: "x" };
+const P2 = [255, 77, 141];
 class Game {
-  phase = "ready"; score = 0; newBest = false;
+  phase = "ready"; score = 0; newBest = false; players = 1; pads = 0;
+  get two() { return this.players === 2; }
   get overTitle() { return "Game over"; }
   get scoreLine() { return `Score ${fmt(this.score)}   ·   Best ${fmt(best(this.title))}`; }
+  /** What two players do together, for the start screen. */
+  get twoMode() { return "together"; }
+  /** The key a controller button stands for in this game: directions are the arrow keys and Ⓐ is Space. */
+  padKey(button) { return { up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", a: " " }[button]; }
+  /** Whether held left and right repeat as a held key does (Stackfall moves a piece along). */
+  get repeatSideways() { return false; }
   key() { }
+  key2() { }
   pointer() { }
-  endGame() { this.phase = "over"; this.newBest = submit(this.title, this.score); }
+  /** Ends the game. Best scores are kept for one player only. */
+  endGame() { this.phase = "over"; this.newBest = !this.two && submit(this.title, this.score); this.releasePads(); }
+  begin() { this.score = 0; this.newBest = false; this.restart(); this.phase = "playing"; this.padHeld = null; }
   keyDown(k) {
-    if (this.phase === "ready" || this.phase === "over") { if (k === " " || k === "Enter") { this.score = 0; this.newBest = false; this.restart(); this.phase = "playing"; } return; }
-    if (k === "p" || k === "P" || (this.phase === "paused" && (k === " " || k === "Enter"))) { this.phase = this.phase === "paused" ? "playing" : "paused"; return; }
-    if (this.phase === "playing") this.key(k, true);
+    if (this.phase === "ready" || this.phase === "over") {
+      if (k === "1") this.players = 1;
+      else if (k === "2") this.players = 2;
+      else if (k === " " || k === "Enter") this.begin();
+      return;
+    }
+    if (k === "p" || k === "P" || (this.phase === "paused" && (k === " " || k === "Enter"))) { if (this.phase === "paused") this.resume(); else this.pause(); return; }
+    if (this.phase === "playing") this.keyboard(k, true);
   }
-  keyUp(k) { if (this.phase === "playing") this.key(k, false); }
-  pause() { if (this.phase === "playing") this.phase = "paused"; }
+  keyUp(k) { if (this.phase === "playing") this.keyboard(k, false); }
+  keyboard(k, down) {
+    const p2 = this.two && k.length === 1 ? P2_KEYS[k.toLowerCase()] : null;
+    if (!p2) { this.key(k, down); return; }
+    const key = this.padKey(p2); if (key) this.key2(key, down);
+  }
+  pause() { if (this.phase !== "playing") return; this.releasePads(); this.phase = "paused"; }
+  resume() { this.phase = "playing"; this.padHeld = null; }
+  /** Lets go of every controller button the game still thinks is held, so nothing sticks across a pause. */
+  releasePads() {
+    (this.padHeld ?? []).forEach((held, p) => { for (const b of PAD_BUTTONS) { const key = held[b] && this.padKey(b); if (key) (p ? this.key2 : this.key).call(this, key, false); } });
+    this.padHeld = null;
+  }
+  /** Called every frame with each player's controller (see games/shared/pads.js). Returns "back" if a player asked to leave. */
+  pad(states, dt) {
+    this.pads = states.filter((s) => s.connected).length;
+    // Buttons held when play starts or resumes do nothing until pressed again.
+    if (this.phase === "playing" && !this.padHeld) { this.padHeld = states.map((s) => ({ ...s.held })); this.repeatIn = [0.17, 0.17]; return; }
+    for (let p = 0; p < states.length; p++) {
+      const s = states[p], pressed = (n) => s.pressed(n);
+      if (this.phase === "ready" || this.phase === "over") {
+        // A second controller joins with Ⓐ or Start, and leaves again with Ⓑ.
+        if (p === 1 && !this.two && (pressed("a") || pressed("start"))) { this.players = 2; continue; }
+        if (p === 1 && this.two && pressed("b")) { this.players = 1; continue; }
+        if (pressed("a") || pressed("start")) { this.begin(); return; }
+        if (p === 0 && pressed("b")) return "back";
+        continue;
+      }
+      if (this.phase === "paused") {
+        if (pressed("a") || pressed("start")) { this.resume(); return; }
+        if (pressed("b")) return "back";
+        continue;
+      }
+      if (pressed("start")) { this.pause(); return; }
+      const was = this.padHeld[p] ?? {};
+      if (p === 1 && !this.two) { this.padHeld[p] = { ...s.held }; continue; }
+      for (const b of PAD_BUTTONS) {
+        if (!!s.held[b] === !!was[b]) continue;
+        const key = this.padKey(b);
+        if (key) (p ? this.key2 : this.key).call(this, key, !!s.held[b]);
+        if (this.phase !== "playing") return;
+      }
+      this.padHeld[p] = { ...s.held };
+      // Held left or right repeats like a held key, after a short wait.
+      const side = s.held.left ? "left" : s.held.right ? "right" : null;
+      if (!this.repeatSideways || !side || pressed(side)) { this.repeatIn[p] = 0.17; continue; }
+      if ((this.repeatIn[p] -= dt) <= 0) { this.repeatIn[p] = 0.05; (p ? this.key2 : this.key).call(this, this.padKey(side), true); }
+    }
+  }
   draw(g) {
     const { w, h } = this.logical;
     fillRound(g, 0, 0, w, h, 18, "rgb(20,23,35)");
     g.save(); roundRect(g, 0, 0, w, h, 18); g.clip(); this.render(g); g.restore();
     if (this.phase === "playing") return;
     fillRound(g, 0, 0, w, h, 18, `rgba(10,12,20,${(this.phase === "paused" ? 150 : 185) / 255})`);
-    const mid = h / 2;
+    const mid = h / 2, pads = this.pads > 0;
     const heading = this.phase === "ready" ? this.title : this.phase === "paused" ? "Paused" : this.overTitle;
-    const line = this.phase === "ready" ? "Press Space to start" : this.phase === "paused" ? "Press P to resume" : (this.newBest ? "New best!   ·   " : "") + this.scoreLine;
-    const hint = this.phase === "over" ? "Press Space to play again" : this.phase === "ready" && best(this.title) > 0 ? `Best ${fmt(best(this.title))}` : "";
+    const line = this.phase === "ready" ? (pads ? "Press Space or Ⓐ to start" : "Press Space to start")
+      : this.phase === "paused" ? (pads ? "Press P or Ⓐ to resume   ·   Ⓑ  back to Games" : "Press P to resume")
+      : (this.newBest ? "New best!   ·   " : "") + this.scoreLine;
+    const hint = this.phase === "over" ? (pads ? "Press Space or Ⓐ to play again" : "Press Space to play again") : this.phase === "ready" && !this.two && best(this.title) > 0 ? `Best ${fmt(best(this.title))}` : "";
     say(g, heading, 40, true, WHITE, mid - 60, w);
     say(g, line, 18, false, this.newBest && this.phase === "over" ? accent() : [210, 214, 228], mid + 2, w);
     say(g, hint, 14, false, muted(), mid + 40, w);
+    if (this.phase === "ready" || this.phase === "over") {
+      const who = this.two ? `2 players, ${this.twoMode}  ·  P2: controller 2, or W A S D + F G  ·  1 for one player`
+        : this.pads > 1 ? "Player 2: press Ⓐ on controller 2, or press 2" : "Press 2 for two players";
+      say(g, who, 13, false, this.two ? P2 : muted(), mid + 70, w);
+    }
   }
 }
-
 // RALLY — paddle-and-ball duel against the computer. First to 7; the ball speeds up through each rally.
 class Rally extends Game {
   static W = 800; static H = 500;
   title = "Rally"; logical = { w: 800, h: 500 };
   constructor() { super(); this.restart(); }
-  get overTitle() { return this.pp > this.cp ? "You win!" : "Computer wins"; }
-  get scoreLine() { return `${this.pp} – ${this.cp}   ·   Longest rally ${this.longest}   ·   Best ${best(this.title)}`; }
-  restart() { const H = 500, PH = 92; this.py = this.cy = (H - PH) / 2; this.pp = this.cp = this.longest = 0; this.up = this.down = false; this.serve(rand() < 0.5 ? -1 : 1); }
+  get twoMode() { return "versus"; }
+  get overTitle() { return this.two ? (this.pp > this.cp ? "Player 1 wins!" : "Player 2 wins!") : this.pp > this.cp ? "You win!" : "Computer wins"; }
+  get scoreLine() { return `${this.pp} – ${this.cp}   ·   Longest rally ${this.longest}` + (this.two ? "" : `   ·   Best ${best(this.title)}`); }
+  restart() { const H = 500, PH = 92; this.py = this.cy = (H - PH) / 2; this.pp = this.cp = this.longest = 0; this.up = this.down = this.up2 = this.down2 = false; this.serve(rand() < 0.5 ? -1 : 1); }
   serve(dir) { this.bx = 400; this.by = 250; this.rally = 0; this.delay = 0.9; const a = rand() * 0.8 - 0.4; this.vx = dir * 380 * Math.cos(a); this.vy = 380 * Math.sin(a); }
   key(k, d) { if (k === "ArrowUp" || k === "w") this.up = d; if (k === "ArrowDown" || k === "s") this.down = d; }
+  key2(k, d) { if (k === "ArrowUp") this.up2 = d; if (k === "ArrowDown") this.down2 = d; }
   step(dt) {
     const W = 800, H = 500, PW = 12, PH = 92, B = 12;
     this.py = clamp(this.py + ((this.down ? 1 : 0) - (this.up ? 1 : 0)) * 560 * dt, 10, H - PH - 10);
-    const aim = this.vx > 0 ? this.by - PH / 2 + Math.sin(this.rally * 1.7) * 22 : (H - PH) / 2;
-    const cs = Math.min(330 + this.rally * 14, 520);
-    this.cy = clamp(this.cy + clamp(aim - this.cy, -cs * dt, cs * dt), 10, H - PH - 10);
+    if (this.two) this.cy = clamp(this.cy + ((this.down2 ? 1 : 0) - (this.up2 ? 1 : 0)) * 560 * dt, 10, H - PH - 10);
+    else {
+      // The computer tracks the ball only while it approaches, a little slower than the ball can get.
+      const aim = this.vx > 0 ? this.by - PH / 2 + Math.sin(this.rally * 1.7) * 22 : (H - PH) / 2;
+      const cs = Math.min(330 + this.rally * 14, 520);
+      this.cy = clamp(this.cy + clamp(aim - this.cy, -cs * dt, cs * dt), 10, H - PH - 10);
+    }
     if (this.delay > 0) { this.delay -= dt; return; }
     this.bx += this.vx * dt; this.by += this.vy * dt;
     if (this.by < B / 2) { this.by = B / 2; this.vy = Math.abs(this.vy); }
@@ -105,7 +185,8 @@ class Rally extends Game {
     say(g, String(this.cp), 64, true, rgba(M, 60), 26, W / 2 - 40, W / 2 + 40, "near");
     say(g, this.rally > 1 ? `rally ${this.rally}` : "", 14, false, M, H - 34, W);
     fillRound(g, 34, this.py, 12, 92, 6, rgba(A));
-    fillRound(g, W - 46, this.cy, 12, 92, 6, "rgb(200,206,225)");
+    fillRound(g, W - 46, this.cy, 12, 92, 6, this.two ? rgba(P2) : "rgb(200,206,225)");
+    if (this.two) { say(g, "P1", 13, true, A, H - 34, 100, 20, "near"); say(g, "P2", 13, true, P2, H - 34, 100, W - 120, "far"); }
     glow(g, this.bx, this.by, 6, WHITE);
   }
   static preview(g, r) {
@@ -127,17 +208,20 @@ function block(g, x, y, size, c, alpha = 255) {
   grad.addColorStop(0, rgba(lighten(c, 0.35), alpha)); grad.addColorStop(1, rgba(darken(c, 0.15), alpha));
   fillRound(g, x + 1.5, y + 1.5, size - 3, size - 3, 5, grad);
 }
-class Stackfall extends Game {
-  title = "Stackfall"; static C = 10; static R = 20; static S = 28; static BX = 24; static BY = 24;
-  logical = { w: 24 * 2 + 10 * 28 + 200, h: 24 * 2 + 20 * 28 };
-  constructor() { super(); this.restart(); }
-  get scoreLine() { return `Score ${fmt(this.score)}   ·   Lines ${this.lines}   ·   Best ${fmt(best(this.title))}`; }
-  draw_() { if (!this.bag.length) this.bag = [0, 1, 2, 3, 4, 5, 6].sort(() => rand() - 0.5); return this.bag.shift(); }
-  restart() { this.board = Array.from({ length: 20 }, () => Array(10).fill(0)); this.bag = []; this.lines = 0; this.level = 1; this.flashes = []; this.soft = false; this.nextKind = this.draw_(); this.spawn(); }
+// One player's well: its stack, falling piece and score. With two players, clearing two or more rows at once
+// pushes rubbish rows up the other well, and the first to top out loses.
+const RUBBISH = 8;
+class Well {
+  constructor(game) {
+    this.game = game; this.board = Array.from({ length: 20 }, () => Array(10).fill(0)); this.bag = [];
+    this.score = 0; this.lines = 0; this.level = 1; this.flashes = []; this.soft = false; this.incoming = 0; this.out = false;
+    this.nextKind = this.draw(); this.spawn();
+  }
+  draw() { if (!this.bag.length) this.bag = [0, 1, 2, 3, 4, 5, 6].sort(() => rand() - 0.5); return this.bag.shift(); }
   spawn() {
-    this.kind = this.nextKind; this.nextKind = this.draw_(); this.piece = SHAPES[this.kind].map((r) => r.slice());
+    this.kind = this.nextKind; this.nextKind = this.draw(); this.piece = SHAPES[this.kind].map((r) => r.slice());
     this.px = Math.floor((10 - this.piece[0].length) / 2); this.py = this.kind === 0 ? -1 : 0; this.fall = 0; this.lock = 0;
-    if (!this.fits(this.piece, this.px, this.py)) this.endGame();
+    if (!this.fits(this.piece, this.px, this.py)) this.out = true;
   }
   fits(s, x, y) {
     for (let r = 0; r < s.length; r++) for (let c = 0; c < s[r].length; c++) {
@@ -149,6 +233,7 @@ class Stackfall extends Game {
   }
   rotate(s) { const n = s.length, t = Array.from({ length: n }, () => Array(n).fill(0)); for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) t[c][n - 1 - r] = s[r][c]; return t; }
   key(k, d) {
+    if (this.out) return;
     if (k === "ArrowDown") { this.soft = d; return; }
     if (!d) return;
     if (k === "ArrowLeft" && this.fits(this.piece, this.px - 1, this.py)) { this.px--; this.lock = 0; }
@@ -159,6 +244,7 @@ class Stackfall extends Game {
     } else if (k === " ") { let n = 0; while (this.fits(this.piece, this.px, this.py + 1)) { this.py++; n++; } this.score += n * 2; this.lockPiece(); }
   }
   step(dt) {
+    if (this.out) return;
     const now = performance.now() / 1000; this.flashes = this.flashes.filter((f) => f.t >= now - 0.25);
     const interval = this.soft ? 0.035 : Math.max(0.06, 0.8 - (this.level - 1) * 0.07);
     if (!this.fits(this.piece, this.px, this.py + 1)) { this.lock += dt; if (this.lock > 0.45) this.lockPiece(); return; }
@@ -175,15 +261,26 @@ class Stackfall extends Game {
       this.board.splice(r, 1); this.board.unshift(Array(10).fill(0)); r++;
     }
     if (cleared) { this.score += [0, 100, 250, 450, 700][cleared] * this.level; this.lines += cleared; this.level = 1 + Math.floor(this.lines / 10); }
+    // Two or more rows at once send rubbish to the other well; clearing rows first cancels rubbish on its way here.
+    let send = cleared >= 2 ? (cleared === 4 ? 4 : cleared - 1) : 0;
+    const cancel = Math.min(send, this.incoming); this.incoming -= cancel; send -= cancel;
+    if (send > 0) this.game.sendRubbish(this, send);
+    if (!cleared && this.incoming > 0) this.raiseRubbish();
     this.spawn();
   }
-  render(g) {
-    const S = 28, BX = 24, BY = 24, cols = stackColors(), M = muted();
+  /** Pushes the waiting rubbish rows up from the bottom, each with one gap. */
+  raiseRubbish() {
+    const n = Math.min(this.incoming, 19), gap = Math.floor(rand() * 10); this.incoming = 0;
+    this.board.splice(0, n);
+    for (let i = 0; i < n; i++) this.board.push(Array.from({ length: 10 }, (_, c) => (c === gap ? 0 : RUBBISH)));
+  }
+  render(g, BX, label, name, showBest, live) {
+    const S = 28, BY = 24, cols = stackColors(), M = muted(), PANEL = 176;
     fillRound(g, BX - 4, BY - 4, 10 * S + 8, 20 * S + 8, 10, "rgb(14,16,26)");
     g.strokeStyle = "rgba(255,255,255,0.086)"; g.lineWidth = 1;
     for (let c = 1; c < 10; c++) { g.beginPath(); g.moveTo(BX + c * S, BY); g.lineTo(BX + c * S, BY + 20 * S); g.stroke(); }
-    for (let r = 0; r < 20; r++) for (let c = 0; c < 10; c++) if (this.board[r][c]) block(g, BX + c * S, BY + r * S, S, cols[this.board[r][c] - 1]);
-    if (this.phase !== "over") {
+    for (let r = 0; r < 20; r++) for (let c = 0; c < 10; c++) if (this.board[r][c]) block(g, BX + c * S, BY + r * S, S, this.board[r][c] === RUBBISH ? [96, 102, 128] : cols[this.board[r][c] - 1]);
+    if (live && !this.out) {
       let gy = this.py; while (this.fits(this.piece, this.px, gy + 1)) gy++;
       const s = this.piece;
       for (let r = 0; r < s.length; r++) for (let c = 0; c < s[r].length; c++) {
@@ -193,14 +290,46 @@ class Stackfall extends Game {
       }
     }
     g.fillStyle = "rgba(255,255,255,0.47)"; for (const f of this.flashes) g.fillRect(BX, BY + f.row * S, 10 * S, S);
-    const side = BX * 2 + 10 * S;
-    say(g, "NEXT", 13, true, M, BY, 180, side, "near");
+    // Rubbish on its way: a red bar up the side of the well.
+    if (this.incoming > 0) { const n = Math.min(this.incoming, 20); g.fillStyle = rgba(PINK, 220); g.fillRect(BX - 4, BY + (20 - n) * S, 4, n * S); }
+    if (this.out) { g.fillStyle = "rgba(10,12,20,0.59)"; g.fillRect(BX, BY, 10 * S, 20 * S); say(g, "Topped out", 22, true, WHITE, BY + 10 * S - 16, 10 * S, BX); }
+    const side = BX + 10 * S + 24;
+    let y = BY;
+    if (name) { say(g, name, 18, true, label, y - 2, PANEL - 10, side, "near"); y += 34; }
+    say(g, "NEXT", 13, true, M, y, PANEL - 10, side, "near");
     const next = SHAPES[this.nextKind];
-    for (let r = 0; r < next.length; r++) for (let c = 0; c < next[r].length; c++) if (next[r][c]) block(g, side + c * 24, BY + 28 + r * 24, 24, cols[this.nextKind]);
-    let y = BY + 150;
-    for (const [label, value] of [["SCORE", fmt(this.score)], ["LEVEL", String(this.level)], ["LINES", String(this.lines)], ["BEST", fmt(best(this.title))]]) {
-      say(g, label, 13, true, M, y, 180, side, "near"); say(g, value, 26, true, WHITE, y + 18, 180, side, "near"); y += 70;
-    }
+    for (let r = 0; r < next.length; r++) for (let c = 0; c < next[r].length; c++) if (next[r][c]) block(g, side + c * 24, y + 28 + r * 24, 24, cols[this.nextKind]);
+    y += 150;
+    const stats = [["SCORE", fmt(this.score)], ["LEVEL", String(this.level)], ["LINES", String(this.lines)]];
+    if (showBest) stats.push(["BEST", fmt(best(this.game.title))]);
+    for (const [text, value] of stats) { say(g, text, 13, true, M, y, PANEL - 10, side, "near"); say(g, value, 26, true, WHITE, y + 18, PANEL - 10, side, "near"); y += 70; }
+  }
+}
+const WELL_W = 24 + 10 * 28 + 24 + 176;
+class Stackfall extends Game {
+  title = "Stackfall";
+  constructor() { super(); this.restart(); }
+  get logical() { return { w: 24 + WELL_W * Math.max(1, this.wells.length), h: 24 * 2 + 20 * 28 }; }
+  get twoMode() { return "versus"; }
+  get repeatSideways() { return true; }
+  padKey(b) { return { up: "x", a: "x", b: "x", x: " ", y: " ", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight" }[b]; }
+  get overTitle() { const [a, b] = this.wells; return !this.two ? "Game over" : a.out && b.out ? "Draw" : a.out ? "Player 2 wins!" : "Player 1 wins!"; }
+  get scoreLine() {
+    return this.two ? `Player 1  ${fmt(this.wells[0].score)}   ·   Player 2  ${fmt(this.wells[1].score)}`
+      : `Score ${fmt(this.score)}   ·   Lines ${this.wells[0].lines}   ·   Best ${fmt(best(this.title))}`;
+  }
+  restart() { this.wells = Array.from({ length: this.players }, () => new Well(this)); }
+  sendRubbish(from, rows) { for (const w of this.wells) if (w !== from) w.incoming += rows; }
+  key(k, d) { this.wells[0]?.key(k, d); }
+  key2(k, d) { this.wells[1]?.key(k, d); }
+  step(dt) {
+    for (const w of this.wells) w.step(dt);
+    this.score = this.wells[0].score;
+    if (this.wells.some((w) => w.out)) this.endGame();
+  }
+  render(g) {
+    // Until a second player's well exists (they join on the start screen), show the one well.
+    this.wells.forEach((w, i) => w.render(g, 24 + i * WELL_W, i ? P2 : accent(), this.wells.length > 1 ? `Player ${i + 1}` : "", this.wells.length === 1, this.phase !== "over"));
   }
   static preview(g, r) {
     const s = Math.min(r.w / 12, r.h / 7), x0 = r.x + (r.w - 10 * s) / 2, y0 = r.y + r.h - s - 6, cols = stackColors();
@@ -215,34 +344,52 @@ class SignalOrbit extends Game {
   title = "Signal Orbit"; logical = { w: 760, h: 600 };
   constructor() { super(); this.pulse = 0; this.restart(); }
   get overTitle() { return "Signal lost"; }
-  restart() { this.things = []; this.trail = []; this.ring = 1; this.radius = RINGS[1]; this.angle = -Math.PI / 2; this.streak = 0; this.speed = 1.25; this.spawnT = 0.4; this.elapsed = 0; this.popup = ""; this.popupT = 0; }
-  key(k, d) {
-    if (!d) return;
-    if (k === "ArrowUp" || k === "ArrowRight" || k === "w") this.ring = Math.min(2, this.ring + 1);
-    if (k === "ArrowDown" || k === "ArrowLeft" || k === "s") this.ring = Math.max(0, this.ring - 1);
+  padKey(b) { return { up: "ArrowUp", right: "ArrowUp", a: "ArrowUp", down: "ArrowDown", left: "ArrowDown", b: "ArrowDown" }[b]; }
+  // Two players orbit together from opposite sides and share the score; static knocks out whoever touches it.
+  restart() {
+    this.things = []; this.streak = 0; this.speed = 1.25; this.spawnT = 0.4; this.elapsed = 0; this.popup = ""; this.popupT = 0;
+    this.orbiters = Array.from({ length: this.players }, (_, i) => ({ ring: 1, radius: RINGS[1], angle: -Math.PI / 2 + i * Math.PI, out: false, trail: [], color: i ? P2 : WHITE }));
   }
+  hop(o, k, d) {
+    if (!d || !o || o.out) return;
+    if (k === "ArrowUp" || k === "ArrowRight" || k === "w") o.ring = Math.min(2, o.ring + 1);
+    if (k === "ArrowDown" || k === "ArrowLeft" || k === "s") o.ring = Math.max(0, o.ring - 1);
+  }
+  key(k, d) { this.hop(this.orbiters[0], k, d); }
+  key2(k, d) { this.hop(this.orbiters[1], k, d); }
   at(r, a) { return [380 + r * Math.cos(a), 310 + r * Math.sin(a)]; }
   step(dt) {
     this.elapsed += dt; this.pulse += dt; this.popupT -= dt;
     this.speed = 1.25 + this.elapsed * 0.018;
-    this.angle += this.speed * dt * (165 / this.radius) * 0.95;
-    this.radius += (RINGS[this.ring] - this.radius) * Math.min(1, dt * 14);
-    this.trail.push(this.at(this.radius, this.angle)); while (this.trail.length > 16) this.trail.shift();
-    this.spawnT -= dt;
-    if (this.spawnT <= 0) {
-      const isStatic = rand() < Math.min(0.62, 0.35 + this.elapsed * 0.006);
-      this.things.push({ ring: Math.floor(rand() * 3), angle: this.angle + 1.3 + rand() * 3.6, life: isStatic ? 7 : 5.5, isStatic, age: 0 });
-      this.spawnT = Math.max(0.28, 0.95 - this.elapsed * 0.012) * (0.7 + rand() * 0.6);
+    for (const o of this.orbiters) {
+      if (o.out) { o.trail.shift(); continue; }
+      o.angle += this.speed * dt * (165 / o.radius) * 0.95; // similar ground speed on every ring
+      o.radius += (RINGS[o.ring] - o.radius) * Math.min(1, dt * 14);
+      o.trail.push(this.at(o.radius, o.angle)); while (o.trail.length > 16) o.trail.shift();
     }
-    const [mx, my] = this.at(this.radius, this.angle);
+    const live = this.orbiters.filter((o) => !o.out);
+    this.spawnT -= dt;
+    if (this.spawnT <= 0 && live.length) {
+      // Spawn ahead of a player, never right on top of them; static becomes more common over time.
+      const ahead = live[Math.floor(rand() * live.length)];
+      const isStatic = rand() < Math.min(0.62, 0.35 + this.elapsed * 0.006);
+      this.things.push({ ring: Math.floor(rand() * 3), angle: ahead.angle + 1.3 + rand() * (live.length > 1 ? 1.4 : 3.6), life: isStatic ? 7 : 5.5, isStatic, age: 0 });
+      this.spawnT = Math.max(0.28, 0.95 - this.elapsed * 0.012) * (0.7 + rand() * 0.6) / (live.length > 1 ? 1.25 : 1);
+    }
     for (let i = this.things.length - 1; i >= 0; i--) {
       const t = this.things[i]; t.age += dt;
       if (t.isStatic) t.angle -= 0.25 * this.speed * dt;
-      const [px, py] = this.at(RINGS[t.ring], t.angle), dx = px - mx, dy = py - my, reach = t.isStatic ? 15 : 19;
-      if (dx * dx + dy * dy < reach * reach && t.age > 0.3) {
-        if (t.isStatic) { this.score += Math.floor(this.elapsed); this.endGame(); return; }
-        this.streak++; const gain = 10 * Math.min(this.streak, 5); this.score += gain;
-        this.popup = this.streak > 1 ? `+${gain}  ×${Math.min(this.streak, 5)}` : `+${gain}`; this.popupT = 0.8;
+      const [px, py] = this.at(RINGS[t.ring], t.angle), reach = t.isStatic ? 15 : 19;
+      const o = t.age > 0.3 && live.find((o) => { if (o.out) return false; const [mx, my] = this.at(o.radius, o.angle); return (px - mx) ** 2 + (py - my) ** 2 < reach * reach; });
+      if (o) {
+        if (t.isStatic) {
+          o.out = true;
+          if (this.orbiters.every((x) => x.out)) { this.score += Math.floor(this.elapsed); this.endGame(); return; }
+          this.popup = `Player ${this.orbiters.indexOf(o) + 1} is out`; this.popupT = 1.2;
+        } else {
+          this.streak++; const gain = 10 * Math.min(this.streak, 5); this.score += gain;
+          this.popup = this.streak > 1 ? `+${gain}  ×${Math.min(this.streak, 5)}` : `+${gain}`; this.popupT = 0.8;
+        }
         this.things.splice(i, 1); continue;
       }
       if (t.age > t.life) { if (!t.isStatic) this.streak = 0; this.things.splice(i, 1); }
@@ -252,7 +399,7 @@ class SignalOrbit extends Game {
     const A = accent(), Cx = 380, Cy = 310, W = 760;
     for (let i = 0; i < 3; i++) { const r = 24 + ((this.pulse * 40 + i * 30) % 90); g.strokeStyle = rgba(A, Math.max(0, 70 - r * 0.75)); g.lineWidth = 2; g.beginPath(); g.arc(Cx, Cy, r, 0, 7); g.stroke(); }
     glow(g, Cx, Cy, 10, A);
-    for (const r of RINGS) { const on = r === RINGS[this.ring]; g.strokeStyle = `rgba(140,146,172,${(on ? 80 : 34) / 255})`; g.lineWidth = on ? 2 : 1.2; g.beginPath(); g.arc(Cx, Cy, r, 0, 7); g.stroke(); }
+    for (const r of RINGS) { const on = this.orbiters.some((o) => !o.out && RINGS[o.ring] === r); g.strokeStyle = `rgba(140,146,172,${(on ? 80 : 34) / 255})`; g.lineWidth = on ? 2 : 1.2; g.beginPath(); g.arc(Cx, Cy, r, 0, 7); g.stroke(); }
     for (const t of this.things) {
       const [px, py] = this.at(RINGS[t.ring], t.angle), fade = clamp(Math.min(t.age / 0.3, (t.life - t.age) / 0.6), 0, 1);
       if (t.isStatic) {
@@ -260,12 +407,15 @@ class SignalOrbit extends Game {
         for (let k = 0; k < 6; k++) { const a = t.age * 4 + k * Math.PI / 3; g.beginPath(); g.moveTo(px + 5 * Math.cos(a), py + 5 * Math.sin(a)); g.lineTo(px + 13 * Math.cos(a + 0.4), py + 13 * Math.sin(a + 0.4)); g.stroke(); }
       } else glow(g, px, py, 6 + Math.sin(t.age * 8) * 1.2, MINT, 255 * fade);
     }
-    this.trail.forEach(([x, y], i) => { const n = i + 1, s = 2 + n * 0.45; g.fillStyle = rgba(A, n * 9); g.beginPath(); g.arc(x, y, s, 0, 7); g.fill(); });
-    const [mx, my] = this.at(this.radius, this.angle); glow(g, mx, my, 8, WHITE);
+    for (const o of this.orbiters) {
+      const tint = o.color === WHITE ? A : o.color;
+      o.trail.forEach(([x, y], i) => { const n = i + 1, s = 2 + n * 0.45; g.fillStyle = rgba(tint, n * 9); g.beginPath(); g.arc(x, y, s, 0, 7); g.fill(); });
+      if (!o.out) { const [mx, my] = this.at(o.radius, o.angle); glow(g, mx, my, 8, o.color); }
+    }
     say(g, fmt(this.score), 34, true, WHITE, 16, W - 32, 0, "far");
     say(g, this.streak > 1 ? `streak ×${Math.min(this.streak, 5)}` : "", 14, false, MINT, 60, W - 32, 0, "far");
-    say(g, `Best ${fmt(best(this.title))}`, 14, false, muted(), 22, 300, 28, "near");
-    if (this.popupT > 0) say(g, this.popup, 18, true, rgba(MINT, 255 * Math.min(1, this.popupT * 2)), Cy - 70 - (0.8 - this.popupT) * 30, W);
+    say(g, this.two ? "2 players" : `Best ${fmt(best(this.title))}`, 14, false, muted(), 22, 300, 28, "near");
+    if (this.popupT > 0) say(g, this.popup, 18, true, rgba(this.popup.startsWith("Player") ? P2 : MINT, 255 * Math.min(1, this.popupT * 2)), Cy - 70 - (0.8 - this.popupT) * 30, W);
   }
   static preview(g, r) {
     const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
@@ -277,28 +427,41 @@ class SignalOrbit extends Game {
 }
 
 // COIL — steer a growing line of light to eat signals; golden bonuses are worth more the sooner you reach them.
+// Two players each steer a line on the same board: running into a wall, yourself or the other line ends it, and the
+// last line still going wins.
 const blendAV = (f) => { const a = accent(); return a.map((v, i) => v + (VIOLET[i] - v) * f); };
+const blend = (a, b, f) => a.map((v, i) => v + (b[i] - v) * f);
+const same = (a, b) => a[0] === b[0] && a[1] === b[1];
 class Coil extends Game {
   title = "Coil"; logical = { w: 28 * 28, h: 52 + 18 * 28 };
   constructor() { super(); this.pulse = 0; this.restart(); }
-  get scoreLine() { return `Score ${fmt(this.score)}   ·   Length ${this.body.length}   ·   Best ${fmt(best(this.title))}`; }
+  get twoMode() { return "versus"; }
+  get overTitle() { const [a, b] = this.snakes; return !this.two ? "Game over" : a.out && b.out ? "Draw" : a.out ? "Player 2 wins!" : "Player 1 wins!"; }
+  get scoreLine() {
+    return this.two ? `Player 1  ${fmt(this.snakes[0].score)}   ·   Player 2  ${fmt(this.snakes[1].score)}`
+      : `Score ${fmt(this.score)}   ·   Length ${this.snakes[0].body.length}   ·   Best ${fmt(best(this.title))}`;
+  }
   restart() {
-    this.body = []; this.turns = []; this.dir = [1, 0]; this.eaten = 0; this.bonusOn = false; this.stepT = 0; this.bonus = [-1, -1]; this.food = [-1, -1];
-    for (let i = 0; i < 4; i++) this.body.push([8 - i, 9]);
+    this.eaten = 0; this.bonusOn = false; this.stepT = 0; this.bonus = [-1, -1]; this.food = [-1, -1];
+    const row1 = this.two ? 6 : 9;
+    this.snakes = [{ body: [0, 1, 2, 3].map((i) => [8 - i, row1]), turns: [], dir: [1, 0], score: 0, out: false, p2: false }];
+    if (this.two) this.snakes.push({ body: [0, 1, 2, 3].map((i) => [19 + i, 12]), turns: [], dir: [-1, 0], score: 0, out: false, p2: true });
     this.food = this.freeCell();
   }
   freeCell() {
-    const used = new Set([...this.body, this.food, this.bonus].map(([x, y]) => x + "," + y));
+    const used = new Set([...this.snakes.flatMap((s) => s.body), this.food, this.bonus].map(([x, y]) => x + "," + y));
     for (let t = 0; t < 5000; t++) { const p = [Math.floor(rand() * 28), Math.floor(rand() * 18)]; if (!used.has(p.join(","))) return p; }
     return [-1, -1];
   }
-  key(k, d) {
-    if (!d) return;
+  turn(s, k, d) {
+    if (!d || !s || s.out) return;
     const next = { ArrowUp: [0, -1], w: [0, -1], ArrowDown: [0, 1], s: [0, 1], ArrowLeft: [-1, 0], a: [-1, 0], ArrowRight: [1, 0], d: [1, 0] }[k];
-    if (!next || this.turns.length >= 3) return;
-    const last = this.turns.length ? this.turns[this.turns.length - 1] : this.dir;
-    if ((next[0] !== last[0] || next[1] !== last[1]) && (next[0] !== -last[0] || next[1] !== -last[1])) this.turns.push(next);
+    if (!next || s.turns.length >= 3) return;
+    const last = s.turns.length ? s.turns[s.turns.length - 1] : s.dir;
+    if (!same(next, last) && (next[0] !== -last[0] || next[1] !== -last[1])) s.turns.push(next);
   }
+  key(k, d) { this.turn(this.snakes[0], k, d); }
+  key2(k, d) { this.turn(this.snakes[1], k, d); }
   step(dt) {
     this.pulse += dt;
     if (this.bonusOn && (this.bonusLeft -= dt) <= 0) { this.bonusOn = false; this.bonus = [-1, -1]; }
@@ -307,43 +470,57 @@ class Coil extends Game {
     while (this.stepT >= interval && this.phase === "playing") { this.stepT -= interval; this.advance(); }
   }
   advance() {
-    if (this.turns.length) this.dir = this.turns.shift();
-    const [hx, hy] = this.body[0], next = [hx + this.dir[0], hy + this.dir[1]];
-    const same = (a, b) => a[0] === b[0] && a[1] === b[1];
-    const grow = same(next, this.food) || (this.bonusOn && same(next, this.bonus));
-    const solid = this.body.slice(0, this.body.length - (grow ? 0 : 1));
-    if (next[0] < 0 || next[1] < 0 || next[0] >= 28 || next[1] >= 18 || solid.some((p) => same(p, next))) { this.endGame(); return; }
-    this.body.unshift(next);
-    if (same(next, this.food)) {
-      this.score += 10; this.eaten++; this.food = this.freeCell();
-      if (this.eaten % 5 === 0) { this.bonusOn = true; this.bonusLeft = 6; this.bonus = this.freeCell(); }
-    } else if (this.bonusOn && same(next, this.bonus)) { this.score += 50 + Math.floor(this.bonusLeft * 10); this.bonusOn = false; this.bonus = [-1, -1]; }
-    else this.body.pop();
+    // Every line moves at once: work out where each head goes, then who runs into what.
+    const moves = this.snakes.filter((s) => !s.out).map((s) => {
+      if (s.turns.length) s.dir = s.turns.shift();
+      const next = [s.body[0][0] + s.dir[0], s.body[0][1] + s.dir[1]];
+      return { s, next, grow: same(next, this.food) || (this.bonusOn && same(next, this.bonus)) };
+    });
+    const solid = this.snakes.flatMap((s) => { const m = moves.find((x) => x.s === s); return s.body.slice(0, s.body.length - (m && !m.grow ? 1 : 0)); });
+    for (const { s, next } of moves)
+      if (next[0] < 0 || next[1] < 0 || next[0] >= 28 || next[1] >= 18 || solid.some((p) => same(p, next)) || moves.some((m) => m.s !== s && same(m.next, next))) s.out = true;
+    if (moves.some((m) => m.s.out)) { this.endGame(); return; }
+    for (const { s, next } of moves) {
+      s.body.unshift(next);
+      if (same(next, this.food)) {
+        s.score += 10; this.eaten++; this.food = this.freeCell();
+        if (this.eaten % 5 === 0) { this.bonusOn = true; this.bonusLeft = 6; this.bonus = this.freeCell(); }
+      } else if (this.bonusOn && same(next, this.bonus)) { s.score += 50 + Math.floor(this.bonusLeft * 10); this.bonusOn = false; this.bonus = [-1, -1]; }
+      else s.body.pop();
+    }
+    this.score = this.snakes[0].score;
   }
   render(g) {
     const C = 28, T = 52, A = accent();
     g.fillStyle = "rgba(255,255,255,0.07)";
     for (let x = 0; x < 28; x++) for (let y = 0; y < 18; y++) { g.beginPath(); g.arc(x * C + C / 2, T + y * C + C / 2, 1.5, 0, 7); g.fill(); }
     g.strokeStyle = rgba(A, 50); g.lineWidth = 1.5; g.strokeRect(1, T, 28 * C - 2, 18 * C - 1);
-    say(g, fmt(this.score), 28, true, WHITE, 8, 300, 16, "near");
-    say(g, `Best ${fmt(best(this.title))}`, 14, false, muted(), 18, 28 * C - 16, 0, "far");
+    if (this.snakes.length > 1) {
+      say(g, `P1  ${fmt(this.snakes[0].score)}`, 24, true, A, 10, 300, 16, "near");
+      say(g, `P2  ${fmt(this.snakes[1].score)}`, 24, true, P2, 10, 28 * C - 16, 0, "far");
+    } else {
+      say(g, fmt(this.score), 28, true, WHITE, 8, 300, 16, "near");
+      say(g, `Best ${fmt(best(this.title))}`, 14, false, muted(), 18, 28 * C - 16, 0, "far");
+    }
     if (this.food[0] >= 0) glow(g, this.food[0] * C + C / 2, T + this.food[1] * C + C / 2, 6 + Math.sin(this.pulse * 6) * 1.2, MINT);
     if (this.bonusOn && this.bonus[0] >= 0) {
       const cx = this.bonus[0] * C + C / 2, cy = T + this.bonus[1] * C + C / 2;
       glow(g, cx, cy, 8, AMBER);
       g.strokeStyle = rgba(AMBER, 200); g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, 13, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * this.bonusLeft / 6); g.stroke();
     }
-    const n = this.body.length;
-    this.body.forEach(([x, y], i) => {
-      const inset = i === 0 ? 1.5 : 3;
-      fillRound(g, x * C + inset, T + y * C + inset, C - inset * 2, C - inset * 2, 7, rgba(blendAV(n <= 1 ? 0 : i / (n - 1))));
-      if (i === 0) {
-        const [dx, dy] = this.dir, cx = x * C + C / 2 + dx * 5, cy = T + y * C + C / 2 + dy * 5;
-        g.fillStyle = "rgb(20,23,35)";
-        g.beginPath(); g.arc(cx + dy * 5, cy + dx * 5, 2.5, 0, 7); g.fill();
-        g.beginPath(); g.arc(cx - dy * 5, cy - dx * 5, 2.5, 0, 7); g.fill();
-      }
-    });
+    for (const s of this.snakes) {
+      const n = s.body.length;
+      s.body.forEach(([x, y], i) => {
+        const inset = i === 0 ? 1.5 : 3, f = n <= 1 ? 0 : i / (n - 1);
+        fillRound(g, x * C + inset, T + y * C + inset, C - inset * 2, C - inset * 2, 7, rgba(s.p2 ? blend(P2, AMBER, f) : blendAV(f), s.out ? 110 : 255));
+        if (i === 0) {
+          const [dx, dy] = s.dir, cx = x * C + C / 2 + dx * 5, cy = T + y * C + C / 2 + dy * 5;
+          g.fillStyle = "rgb(20,23,35)";
+          g.beginPath(); g.arc(cx + dy * 5, cy + dx * 5, 2.5, 0, 7); g.fill();
+          g.beginPath(); g.arc(cx - dy * 5, cy - dx * 5, 2.5, 0, 7); g.fill();
+        }
+      });
+    }
   }
   static preview(g, r) {
     const s = Math.min(r.w / 14, r.h / 8), x0 = r.x + (r.w - 12 * s) / 2, y0 = r.y + (r.h - 6 * s) / 2;
@@ -355,38 +532,51 @@ class Coil extends Game {
 
 // SHATTER — brick breaker: keep the ball in play, clear every brick, and catch falling power-ups.
 const rowColors = () => [PINK, AMBER, MINT, accent(), VIOLET, BLUE];
+// Two players each have a paddle on the same line and keep the ball up together; whoever let it fall serves next.
 class Shatter extends Game {
   title = "Shatter"; logical = { w: 800, h: 600 };
   constructor() { super(); this.restart(); }
   get overTitle() { return "Out of balls"; }
-  get scoreLine() { return `Score ${fmt(this.score)}   ·   Level ${this.level}   ·   Best ${fmt(best(this.title))}`; }
+  get scoreLine() { return `Score ${fmt(this.score)}   ·   Level ${this.level}` + (this.two ? "" : `   ·   Best ${fmt(best(this.title))}`); }
+  padKey(b) { return { left: "ArrowLeft", right: "ArrowRight", a: " ", b: " ", up: " " }[b]; }
   get brickW() { return (800 - 40) / 10; }
   get speed() { return 400 + (this.level - 1) * 35; }
-  restart() { this.lives = 3; this.level = 1; this.paddleX = 400; this.paddleW = 110; this.wideLeft = 0; this.left = this.right = false; this.drops = []; this.sparks = []; this.buildLevel(); this.resetBall(); }
+  restart() {
+    this.lives = 3; this.level = 1; this.server = 0; this.drops = []; this.sparks = [];
+    const paddle = (x, color) => ({ x, w: 110, wideLeft: 0, left: false, right: false, color });
+    this.paddles = this.two ? [paddle(800 * 0.33, null), paddle(800 * 0.67, P2)] : [paddle(400, null)];
+    this.buildLevel(); this.resetBall();
+  }
   buildLevel() {
     const tough = Math.min(6, this.level - 1); let count = 0;
     this.bricks = Array.from({ length: 6 }, (_, r) => Array.from({ length: 10 }, () => { const v = this.level >= 3 && rand() < 0.12 ? 0 : r < tough ? 2 : 1; if (v) count++; return v; }));
     if (!count) this.bricks[5][5] = 1;
   }
-  resetBall() { this.stuck = true; this.bx = this.paddleX; this.by = 556 - 8 - 1; }
-  launch() { if (!this.stuck) return; this.stuck = false; const a = rand() * 0.6 - 0.3; this.vx = this.speed * Math.sin(a); this.vy = -this.speed * Math.cos(a); }
-  key(k, d) {
-    if (k === "ArrowLeft" || k === "a") this.left = d;
-    else if (k === "ArrowRight" || k === "d") this.right = d;
-    else if (d && (k === " " || k === "ArrowUp" || k === "w")) this.launch();
+  resetBall() { this.stuck = true; this.server = Math.min(this.server, this.paddles.length - 1); this.bx = this.paddles[this.server].x; this.by = 556 - 8 - 1; }
+  launch(player) { if (!this.stuck || player !== this.server) return; this.stuck = false; const a = rand() * 0.6 - 0.3; this.vx = this.speed * Math.sin(a); this.vy = -this.speed * Math.cos(a); }
+  control(player, k, d) {
+    const p = this.paddles[player]; if (!p) return;
+    if (k === "ArrowLeft" || k === "a") p.left = d;
+    else if (k === "ArrowRight" || k === "d") p.right = d;
+    else if (d && (k === " " || k === "ArrowUp" || k === "w")) this.launch(player);
   }
-  pointer(x, _y, down) { if (this.phase !== "playing") return; this.paddleX = clamp(x, this.paddleW / 2, 800 - this.paddleW / 2); if (down) this.launch(); }
+  key(k, d) { this.control(0, k, d); }
+  key2(k, d) { this.control(1, k, d); }
+  pointer(x, _y, down) { if (this.phase !== "playing") return; const p = this.paddles[0]; p.x = clamp(x, p.w / 2, 800 - p.w / 2); if (down) this.launch(0); }
   step(dt) {
     const W = 800, H = 600, PY = 556, PH = 14;
-    this.paddleX = clamp(this.paddleX + ((this.right ? 1 : 0) - (this.left ? 1 : 0)) * 640 * dt, this.paddleW / 2, W - this.paddleW / 2);
-    if (this.wideLeft > 0) { this.wideLeft -= dt; this.paddleW = this.wideLeft > 0 ? 170 : 110; this.paddleX = clamp(this.paddleX, this.paddleW / 2, W - this.paddleW / 2); }
+    for (const p of this.paddles) {
+      p.x = clamp(p.x + ((p.right ? 1 : 0) - (p.left ? 1 : 0)) * 640 * dt, p.w / 2, W - p.w / 2);
+      if (p.wideLeft > 0) { p.wideLeft -= dt; p.w = p.wideLeft > 0 ? 170 : 110; p.x = clamp(p.x, p.w / 2, W - p.w / 2); }
+    }
     for (let i = this.sparks.length - 1; i >= 0; i--) { const s = this.sparks[i]; s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 500 * dt; if ((s.life -= dt) <= 0) this.sparks.splice(i, 1); }
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i]; d.y += 170 * dt;
-      if (d.y + 10 >= PY && d.y - 10 <= PY + PH && Math.abs(d.x - this.paddleX) <= this.paddleW / 2 + 14) { if (d.wide) { this.wideLeft = 12; this.paddleW = 170; } else this.lives = Math.min(5, this.lives + 1); this.drops.splice(i, 1); }
+      const catcher = this.paddles.find((p) => d.y + 10 >= PY && d.y - 10 <= PY + PH && Math.abs(d.x - p.x) <= p.w / 2 + 14);
+      if (catcher) { if (d.wide) { catcher.wideLeft = 12; catcher.w = 170; } else this.lives = Math.min(5, this.lives + 1); this.drops.splice(i, 1); }
       else if (d.y > H + 20) this.drops.splice(i, 1);
     }
-    if (this.stuck) { this.bx = this.paddleX; this.by = PY - 9; return; }
+    if (this.stuck) { this.bx = this.paddles[this.server].x; this.by = PY - 9; return; }
     for (let i = 0; i < 3 && this.phase === "playing" && !this.stuck; i++) this.advance(dt / 3);
   }
   advance(t) {
@@ -400,11 +590,17 @@ class Shatter extends Game {
     if (this.by < R) { this.by = R; this.vy = Math.abs(this.vy); }
     if (this.hitBrick()) { this.vy = -this.vy; this.by += this.vy * t; }
     if (this.stuck) return;
-    if (this.vy > 0 && this.by + R >= PY && this.by + R <= PY + PH + 10 && this.bx >= this.paddleX - this.paddleW / 2 - R && this.bx <= this.paddleX + this.paddleW / 2 + R) {
-      const off = clamp((this.bx - this.paddleX) / (this.paddleW / 2), -1, 1), sp = Math.hypot(this.vx, this.vy), a = off * 1.05;
+    const p = this.paddles.find((p) => this.vy > 0 && this.by + R >= PY && this.by + R <= PY + PH + 10 && this.bx >= p.x - p.w / 2 - R && this.bx <= p.x + p.w / 2 + R);
+    if (p) {
+      const off = clamp((this.bx - p.x) / (p.w / 2), -1, 1), sp = Math.hypot(this.vx, this.vy), a = off * 1.05;
       this.vx = sp * Math.sin(a); this.vy = -sp * Math.cos(a); this.by = PY - R;
     }
-    if (this.by > H + 20) { if (--this.lives <= 0) { this.endGame(); return; } this.resetBall(); }
+    if (this.by > H + 20) {
+      if (--this.lives <= 0) { this.endGame(); return; }
+      // The player whose side the ball fell on serves next.
+      if (this.paddles.length > 1) this.server = Math.abs(this.bx - this.paddles[0].x) <= Math.abs(this.bx - this.paddles[1].x) ? 0 : 1;
+      this.resetBall();
+    }
   }
   hitBrick() {
     const R = 8, BW = this.brickW, BH = 24, TOP = 82, SIDE = 20;
@@ -436,12 +632,13 @@ class Shatter extends Game {
     }
     for (const s of this.sparks) { g.fillStyle = rgba(s.c, 255 * clamp(s.life / 0.6, 0, 1)); g.beginPath(); g.arc(s.x, s.y, 2.5, 0, 7); g.fill(); }
     for (const d of this.drops) { fillRound(g, d.x - 18, d.y - 9, 36, 18, 9, rgba(d.wide ? MINT : AMBER)); say(g, d.wide ? "↔" : "+1", 12, true, "rgb(20,23,35)", d.y - 8, 36, d.x - 18); }
-    fillRound(g, this.paddleX - this.paddleW / 2, 556, this.paddleW, 14, 7, rgba(this.wideLeft > 0 ? MINT : accent()));
+    for (const p of this.paddles) fillRound(g, p.x - p.w / 2, 556, p.w, 14, 7, rgba(p.wideLeft > 0 ? MINT : p.color ?? accent()));
     glow(g, this.bx, this.by, 8, WHITE);
     say(g, fmt(this.score), 26, true, WHITE, 18, 300, 22, "near");
     say(g, `Level ${this.level}`, 14, false, muted(), 28, W);
     for (let i = 0; i < this.lives; i++) glow(g, W - 30 - i * 22, 36, 6, accent());
-    if (this.stuck && this.phase === "playing") say(g, "Space or click to launch", 15, false, muted(), 486, W);
+    if (this.stuck && this.phase === "playing")
+      say(g, this.paddles.length < 2 ? "Space, Ⓐ or click to launch" : this.server === 0 ? "Player 1: Space or Ⓐ to launch" : "Player 2: F or Ⓐ to launch", 15, false, muted(), 486, W);
   }
   static preview(g, r) {
     const bw = r.w / 8, bh = r.h / 10, cols = rowColors();
@@ -458,38 +655,53 @@ class Shatter extends Game {
 const rockRadius = (size) => size === 3 ? 46 : size === 2 ? 27 : 15;
 const shipPoints = (x, y, a, s) => [[x + Math.cos(a) * 16 * s, y + Math.sin(a) * 16 * s], [x + Math.cos(a + 2.5) * 12 * s, y + Math.sin(a + 2.5) * 12 * s], [x + Math.cos(a + Math.PI) * 5 * s, y + Math.sin(a + Math.PI) * 5 * s], [x + Math.cos(a - 2.5) * 12 * s, y + Math.sin(a - 2.5) * 12 * s]];
 function seeded(seed) { let s = seed >>> 0 || 1; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+// Two players fly a ship each and share the score; each ship has its own lives, and the game ends when both are lost.
 class Drift extends Game {
   title = "Drift"; logical = { w: 800, h: 600 };
   constructor() { super(); const r = seeded(7); this.stars = Array.from({ length: 90 }, () => [r() * 800, r() * 600]); this.flicker = 0; this.restart(); }
-  get overTitle() { return "Ship lost"; }
-  get scoreLine() { return `Score ${fmt(this.score)}   ·   Wave ${this.wave}   ·   Best ${fmt(best(this.title))}`; }
-  restart() { this.lives = 3; this.wave = 0; this.rocks = []; this.shots = []; this.bits = []; this.tl = this.tr = this.thrust = this.fire = false; this.cooldown = 0; this.respawn(); this.nextWave(); }
-  respawn() { this.sx = 400; this.sy = 300; this.svx = this.svy = 0; this.sa = -Math.PI / 2; this.inv = 2.5; }
+  get overTitle() { return this.two ? "Both ships lost" : "Ship lost"; }
+  get scoreLine() { return `Score ${fmt(this.score)}   ·   Wave ${this.wave}` + (this.two ? "" : `   ·   Best ${fmt(best(this.title))}`); }
+  padKey(b) { return { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", b: "ArrowUp", r1: "ArrowUp", a: " ", x: " " }[b]; }
+  restart() {
+    this.wave = 0; this.rocks = []; this.shots = []; this.bits = [];
+    const ship = (home, color) => ({ home, color, lives: 3, tl: false, tr: false, thrust: false, fire: false, cooldown: 0 });
+    this.ships = this.two ? [ship(320, null), ship(480, P2)] : [ship(400, null)];
+    for (const s of this.ships) this.respawn(s);
+    this.nextWave();
+  }
+  respawn(s) { s.x = s.home; s.y = 300; s.vx = s.vy = 0; s.a = -Math.PI / 2; s.inv = 2.5; }
   nextWave() {
     this.wave++;
-    for (let i = 0; i < 2 + this.wave; i++) { let x, y; do { x = rand() * 800; y = rand() * 600; } while ((x - this.sx) ** 2 + (y - this.sy) ** 2 < 220 * 220); this.rocks.push(this.makeRock(3, x, y)); }
+    const near = (x, y) => this.ships.some((s) => s.lives > 0 && (x - s.x) ** 2 + (y - s.y) ** 2 < 220 * 220);
+    for (let i = 0; i < 2 + this.wave; i++) { let x, y; do { x = rand() * 800; y = rand() * 600; } while (near(x, y)); this.rocks.push(this.makeRock(3, x, y)); }
   }
   makeRock(size, x, y) {
     const speed = (30 + rand() * 50) * (1 + this.wave * 0.07) * (size === 1 ? 1.6 : size === 2 ? 1.25 : 1), a = rand() * Math.PI * 2;
     return { x, y, size, vx: speed * Math.cos(a), vy: speed * Math.sin(a), angle: 0, spin: (rand() - 0.5) * 1.6, shape: Array.from({ length: 11 }, () => 0.72 + rand() * 0.4) };
   }
-  key(k, d) {
-    if (k === "ArrowLeft" || k === "a") this.tl = d; else if (k === "ArrowRight" || k === "d") this.tr = d;
-    else if (k === "ArrowUp" || k === "w") this.thrust = d; else if (k === " ") this.fire = d;
+  control(s, k, d) {
+    if (!s) return;
+    if (k === "ArrowLeft" || k === "a") s.tl = d; else if (k === "ArrowRight" || k === "d") s.tr = d;
+    else if (k === "ArrowUp" || k === "w") s.thrust = d; else if (k === " ") s.fire = d;
   }
+  key(k, d) { this.control(this.ships[0], k, d); }
+  key2(k, d) { this.control(this.ships[1], k, d); }
   wrap(o, m) { const W = 800, H = 600; if (o.x < -m) o.x += W + m * 2; else if (o.x > W + m) o.x -= W + m * 2; if (o.y < -m) o.y += H + m * 2; else if (o.y > H + m) o.y -= H + m * 2; }
   burst(x, y, c, n) { for (let i = 0; i < n; i++) { const a = rand() * Math.PI * 2, v = 40 + rand() * 160; this.bits.push({ x, y, vx: v * Math.cos(a), vy: v * Math.sin(a), life: 0.5 + rand() * 0.5, c }); } }
   step(dt) {
     this.flicker += dt;
-    this.sa += ((this.tr ? 1 : 0) - (this.tl ? 1 : 0)) * 4.2 * dt;
-    if (this.thrust) { this.svx += Math.cos(this.sa) * 300 * dt; this.svy += Math.sin(this.sa) * 300 * dt; }
-    const damp = Math.pow(0.55, dt); this.svx *= damp; this.svy *= damp;
-    const sp = Math.hypot(this.svx, this.svy); if (sp > 420) { this.svx *= 420 / sp; this.svy *= 420 / sp; }
-    const ship = { x: this.sx + this.svx * dt, y: this.sy + this.svy * dt }; this.wrap(ship, 12); this.sx = ship.x; this.sy = ship.y;
-    this.inv -= dt; this.cooldown -= dt;
-    if (this.fire && this.cooldown <= 0 && this.shots.length < 8) {
-      this.shots.push({ x: this.sx + Math.cos(this.sa) * 16, y: this.sy + Math.sin(this.sa) * 16, vx: Math.cos(this.sa) * 560 + this.svx, vy: Math.sin(this.sa) * 560 + this.svy, life: 0.95 });
-      this.cooldown = 0.17;
+    for (const s of this.ships) {
+      if (s.lives <= 0) continue;
+      s.a += ((s.tr ? 1 : 0) - (s.tl ? 1 : 0)) * 4.2 * dt;
+      if (s.thrust) { s.vx += Math.cos(s.a) * 300 * dt; s.vy += Math.sin(s.a) * 300 * dt; }
+      const damp = Math.pow(0.55, dt); s.vx *= damp; s.vy *= damp;
+      const sp = Math.hypot(s.vx, s.vy); if (sp > 420) { s.vx *= 420 / sp; s.vy *= 420 / sp; }
+      s.x += s.vx * dt; s.y += s.vy * dt; this.wrap(s, 12);
+      s.inv -= dt; s.cooldown -= dt;
+      if (s.fire && s.cooldown <= 0 && this.shots.length < 8 * this.ships.length) {
+        this.shots.push({ x: s.x + Math.cos(s.a) * 16, y: s.y + Math.sin(s.a) * 16, vx: Math.cos(s.a) * 560 + s.vx, vy: Math.sin(s.a) * 560 + s.vy, life: 0.95 });
+        s.cooldown = 0.17;
+      }
     }
     for (let i = this.shots.length - 1; i >= 0; i--) { const s = this.shots[i]; s.x += s.vx * dt; s.y += s.vy * dt; this.wrap(s, 2); if ((s.life -= dt) <= 0) this.shots.splice(i, 1); }
     for (let i = this.bits.length - 1; i >= 0; i--) { const b = this.bits[i]; b.x += b.vx * dt; b.y += b.vy * dt; if ((b.life -= dt) <= 0) this.bits.splice(i, 1); }
@@ -503,10 +715,12 @@ class Drift extends Game {
       this.burst(r.x, r.y, [190, 196, 220], 6 + r.size * 3);
       if (r.size > 1) this.rocks.push(this.makeRock(r.size - 1, r.x, r.y), this.makeRock(r.size - 1, r.x, r.y));
     }
-    if (this.inv <= 0 && this.rocks.some((r) => { const reach = rockRadius(r.size) * 0.85 + 11; return (r.x - this.sx) ** 2 + (r.y - this.sy) ** 2 < reach * reach; })) {
-      this.burst(this.sx, this.sy, accent(), 26); this.burst(this.sx, this.sy, AMBER, 12);
-      if (--this.lives <= 0) { this.endGame(); return; }
-      this.respawn();
+    for (const s of this.ships) {
+      if (s.lives <= 0 || s.inv > 0 || !this.rocks.some((r) => { const reach = rockRadius(r.size) * 0.85 + 11; return (r.x - s.x) ** 2 + (r.y - s.y) ** 2 < reach * reach; })) continue;
+      this.burst(s.x, s.y, s.color ?? accent(), 26); this.burst(s.x, s.y, AMBER, 12);
+      s.lives--; s.fire = s.thrust = false;
+      if (this.ships.every((x) => x.lives <= 0)) { this.endGame(); return; }
+      if (s.lives > 0) this.respawn(s);
     }
     if (!this.rocks.length) this.nextWave();
   }
@@ -520,18 +734,20 @@ class Drift extends Game {
     }
     for (const b of this.bits) { g.fillStyle = rgba(b.c, 255 * clamp(b.life, 0, 1)); g.beginPath(); g.arc(b.x, b.y, 2, 0, 7); g.fill(); }
     for (const s of this.shots) glow(g, s.x, s.y, 2.6, WHITE);
-    if (this.phase !== "over" && (this.inv <= 0 || Math.floor(this.flicker * 10) % 2 === 0)) {
-      const { sx, sy, sa } = this;
-      if (this.thrust && this.phase === "playing") {
+    for (const s of this.ships) {
+      if (this.phase === "over" || s.lives <= 0 || (s.inv > 0 && Math.floor(this.flicker * 10) % 2 !== 0)) continue;
+      const { x: sx, y: sy, a: sa } = s;
+      if (s.thrust && this.phase === "playing") {
         const len = 14 + Math.sin(this.flicker * 40) * 4;
         poly(g, [[sx + Math.cos(sa + 2.7) * 8, sy + Math.sin(sa + 2.7) * 8], [sx - Math.cos(sa) * len, sy - Math.sin(sa) * len], [sx + Math.cos(sa - 2.7) * 8, sy + Math.sin(sa - 2.7) * 8]]);
         g.fillStyle = rgba(AMBER); g.fill();
       }
-      poly(g, shipPoints(sx, sy, sa, 1)); g.fillStyle = "rgb(20,23,35)"; g.fill(); g.strokeStyle = rgba(A); g.lineWidth = 2.2; g.lineJoin = "round"; g.stroke();
+      poly(g, shipPoints(sx, sy, sa, 1)); g.fillStyle = "rgb(20,23,35)"; g.fill(); g.strokeStyle = rgba(s.color ?? A); g.lineWidth = 2.2; g.lineJoin = "round"; g.stroke();
     }
     say(g, fmt(this.score), 26, true, WHITE, 14, 300, 20, "near");
     say(g, `Wave ${this.wave}`, 14, false, muted(), 24, 800);
-    g.strokeStyle = rgba(A); g.lineWidth = 1.6; for (let i = 0; i < this.lives; i++) { poly(g, shipPoints(800 - 30 - i * 26, 34, -Math.PI / 2, 0.7)); g.stroke(); }
+    // Lives: player 1's along the top right, player 2's under them.
+    this.ships.forEach((s, k) => { g.strokeStyle = rgba(s.color ?? A); g.lineWidth = 1.6; for (let i = 0; i < s.lives; i++) { poly(g, shipPoints(800 - 30 - i * 26, 34 + k * 30, -Math.PI / 2, 0.7)); g.stroke(); } });
   }
   static preview(g, r) {
     const rnd = seeded(3);
@@ -547,6 +763,7 @@ class Drift extends Game {
 }
 
 // NIGHTLINE — run the rooftops of a city at night: jump the gaps (double jump in the air), clear vents, grab signals.
+// Two players run side by side over the same roofs; whoever stays on the skyline longer wins.
 class Nightline extends Game {
   title = "Nightline"; logical = { w: 900, h: 500 };
   constructor() {
@@ -555,13 +772,22 @@ class Nightline extends Game {
     while (x < 1800) { const w = 30 + r() * 70; this.skyline.push([x, w, 60 + r() * 140]); x += w + 4; }
     this.restart();
   }
-  get overTitle() { return "Off the skyline"; }
-  get scoreLine() { return `Score ${fmt(this.score)}   ·   ${fmt(this.distance / 50)} m   ·   Best ${fmt(best(this.title))}`; }
+  get overTitle() {
+    if (!this.two) return "Off the skyline";
+    const [a, b] = this.runners; return a.outAt === b.outAt ? "Dead heat" : a.outAt > b.outAt ? "Player 1 wins!" : "Player 2 wins!";
+  }
+  get scoreLine() {
+    return this.two ? `Player 1  ${fmt(this.ran(this.runners[0]) / 50)} m   ·   Player 2  ${fmt(this.ran(this.runners[1]) / 50)} m   ·   Score ${fmt(this.score)}`
+      : `Score ${fmt(this.score)}   ·   ${fmt(this.distance / 50)} m   ·   Best ${fmt(best(this.title))}`;
+  }
+  ran(p) { return p.outAt >= 0 ? p.outAt : this.distance; }
+  padKey(b) { return b === "a" || b === "b" || b === "up" ? " " : undefined; }
   restart() {
-    this.roofs = [{ x: -60, width: 720, top: 360, vent: -1, coin: -1, seed: 1, taken: false }]; this.trail = [];
-    this.speed = 330; this.distance = this.time = 0; this.bonus = 0;
+    this.roofs = [{ x: -60, width: 720, top: 360, vent: -1, coin: -1, seed: 1, taken: false }];
+    this.speed = 330; this.distance = this.time = 0;
     while (this.lastRoof.x + this.lastRoof.width < 1800) this.addRoof();
-    this.py = 360 - 26; this.vy = 0; this.grounded = true; this.jumps = 0;
+    const runner = (x, color) => ({ x, color, y: 360 - 26, vy: 0, grounded: true, jumps: 0, bonus: 0, outAt: -1, trail: [] });
+    this.runners = this.two ? [runner(170, null), runner(100, P2)] : [runner(170, null)];
   }
   get lastRoof() { return this.roofs[this.roofs.length - 1]; }
   addRoof() {
@@ -572,32 +798,41 @@ class Nightline extends Game {
     if (rand() < 0.55) roof.coin = width * (0.2 + rand() * 0.6);
     this.roofs.push(roof);
   }
-  key(k, d) {
-    if (!d || !(k === " " || k === "ArrowUp" || k === "w")) return;
-    if (this.grounded) { this.vy = -780; this.grounded = false; this.jumps = 1; } else if (this.jumps < 2) { this.vy = -680; this.jumps = 2; }
+  jump(p) {
+    if (!p || p.outAt >= 0) return;
+    if (p.grounded) { p.vy = -780; p.grounded = false; p.jumps = 1; } else if (p.jumps < 2) { p.vy = -680; p.jumps = 2; }
   }
+  key(k, d) { if (d && (k === " " || k === "ArrowUp" || k === "w")) this.jump(this.runners[0]); }
+  key2(k, d) { if (d && (k === " " || k === "ArrowUp")) this.jump(this.runners[1]); }
   step(dt) {
-    const PX = 170, BOX = 26;
     this.time += dt; this.speed = Math.min(760, this.speed + 9 * dt);
     const dx = this.speed * dt; this.distance += dx;
     for (const r of this.roofs) r.x -= dx;
     this.roofs = this.roofs.filter((r) => r.x + r.width >= -120);
     while (this.lastRoof.x + this.lastRoof.width < 900 + 400) this.addRoof();
-    const before = this.py + BOX; this.vy += 2300 * dt; this.py += this.vy * dt; let bottom = this.py + BOX;
-    this.grounded = false;
-    for (const r of this.roofs) {
-      if (PX + BOX <= r.x || PX >= r.x + r.width) continue;
-      if (this.vy >= 0 && before <= r.top + 1 && bottom >= r.top) { this.py = r.top - BOX; this.vy = 0; this.grounded = true; this.jumps = 0; bottom = r.top; }
-      else if (bottom > r.top + 6) { this.endGame(); return; }
-      if (r.vent >= 0 && PX + BOX > r.x + r.vent + 3 && PX < r.x + r.vent + 19 && bottom > r.top - 30) { this.endGame(); return; }
+    for (const p of this.runners) {
+      if (p.outAt >= 0) { p.trail.shift(); continue; }
+      if (this.fell(p, dt)) { p.outAt = this.distance; continue; }
+      p.trail.push([p.x + 13, p.y + 13]); while (p.trail.length > 10) p.trail.shift();
     }
-    for (const r of this.roofs) if (r.coin >= 0 && !r.taken && Math.abs(r.x + r.coin - (PX + BOX / 2)) < 22 && Math.abs(r.top - 80 - (this.py + BOX / 2)) < 26) { r.taken = true; this.bonus += 25; }
-    if (this.py > 540) { this.endGame(); return; }
-    this.score = Math.floor(this.distance / 50) + this.bonus;
-    this.trail.push([PX + BOX / 2, this.py + BOX / 2]); while (this.trail.length > 10) this.trail.shift();
+    this.score = Math.floor(this.distance / 50) + this.runners.reduce((n, p) => n + p.bonus, 0);
+    if (this.runners.every((p) => p.outAt >= 0)) this.endGame();
+  }
+  /** Moves a runner one step; true if that step ends their run. */
+  fell(p, dt) {
+    const BOX = 26, before = p.y + BOX; p.vy += 2300 * dt; p.y += p.vy * dt; let bottom = p.y + BOX;
+    p.grounded = false;
+    for (const r of this.roofs) {
+      if (p.x + BOX <= r.x || p.x >= r.x + r.width) continue;
+      if (p.vy >= 0 && before <= r.top + 1 && bottom >= r.top) { p.y = r.top - BOX; p.vy = 0; p.grounded = true; p.jumps = 0; bottom = r.top; }
+      else if (bottom > r.top + 6) return true; // ran into the side of a building
+      if (r.vent >= 0 && p.x + BOX > r.x + r.vent + 3 && p.x < r.x + r.vent + 19 && bottom > r.top - 30) return true;
+    }
+    for (const r of this.roofs) if (r.coin >= 0 && !r.taken && Math.abs(r.x + r.coin - (p.x + BOX / 2)) < 22 && Math.abs(r.top - 80 - (p.y + BOX / 2)) < 26) { r.taken = true; p.bonus += 25; }
+    return p.y > 540;
   }
   render(g) {
-    const W = 900, H = 500, PX = 170, BOX = 26, A = accent();
+    const W = 900, H = 500, BOX = 26, A = accent();
     const sky = g.createLinearGradient(0, 0, 0, H); sky.addColorStop(0, "rgb(12,14,30)"); sky.addColorStop(1, "rgb(46,26,72)"); g.fillStyle = sky; g.fillRect(0, 0, W, H);
     glow(g, W - 120, 80, 22, [235, 232, 210]);
     const last = this.skyline[this.skyline.length - 1], span = last[0] + last[1], offset = this.distance * 0.2 % span;
@@ -613,11 +848,19 @@ class Nightline extends Game {
       if (r.vent >= 0) fillRound(g, r.x + r.vent, r.top - 30, 22, 30, 4, rgba(PINK));
       if (r.coin >= 0 && !r.taken) glow(g, r.x + r.coin, r.top - 80 + Math.sin(this.time * 5 + r.seed % 7) * 4, 7, MINT);
     }
-    this.trail.forEach(([x, y], i) => { const n = i + 1; g.fillStyle = rgba(A, n * 12); g.beginPath(); g.arc(x - n * 1.2 - 1, y, 3, 0, 7); g.fill(); });
-    fillRound(g, PX, this.py, BOX, BOX, 7, rgba(A));
-    g.fillStyle = "rgb(20,23,35)"; g.fillRect(PX + 14, this.py + 7, 8, 5);
+    for (const p of this.runners) {
+      const c = p.color ?? A;
+      p.trail.forEach(([x, y], i) => { const n = i + 1; g.fillStyle = rgba(c, n * 12); g.beginPath(); g.arc(x - n * 1.2 - 1, y, 3, 0, 7); g.fill(); });
+      if (p.outAt >= 0) continue;
+      fillRound(g, p.x, p.y, BOX, BOX, 7, rgba(c));
+      g.fillStyle = "rgb(20,23,35)"; g.fillRect(p.x + 14, p.y + 7, 8, 5);
+    }
     say(g, fmt(this.score), 26, true, WHITE, 14, 300, 20, "near");
-    say(g, `Best ${fmt(best(this.title))}`, 14, false, [170, 176, 200], 24, W - 24, 0, "far");
+    if (this.runners.length > 1) {
+      const status = (i) => { const p = this.runners[i]; return p.outAt >= 0 ? `P${i + 1} out at ${fmt(p.outAt / 50)} m` : `P${i + 1} running`; };
+      say(g, status(0), 14, true, A, 18, W - 24, 0, "far");
+      say(g, status(1), 14, true, P2, 40, W - 24, 0, "far");
+    } else say(g, `Best ${fmt(best(this.title))}`, 14, false, [170, 176, 200], 24, W - 24, 0, "far");
   }
   static preview(g, r) {
     const sky = g.createLinearGradient(0, r.y, 0, r.y + r.h); sky.addColorStop(0, "rgb(12,14,30)"); sky.addColorStop(1, "rgb(46,26,72)"); g.fillStyle = sky; g.fillRect(r.x, r.y, r.w, r.h);
@@ -796,24 +1039,27 @@ const Showdown = {
 };
 
 export const GAMES = [
-  { title: "Rally", tagline: "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", help: "↑ ↓  move   ·   P  pause   ·   Esc  back", touch: [["▲", "ArrowUp"], ["▼", "ArrowDown"]], create: () => new Rally(), preview: Rally.preview },
-  { title: "Stackfall", tagline: "Rotate and drop falling blocks to clear full rows. It gets faster every level.", help: "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back", touch: [["◀", "ArrowLeft"], ["⟳", "ArrowUp"], ["▼", "ArrowDown"], ["▶", "ArrowRight"], ["Drop", " "]], create: () => new Stackfall(), preview: Stackfall.preview },
-  { title: "Signal Orbit", tagline: "Orbit the broadcast tower, hop between rings, catch signals and dodge the static.", help: "↑ ↓  change ring   ·   P  pause   ·   Esc  back", touch: [["▼ In", "ArrowDown"], ["▲ Out", "ArrowUp"]], create: () => new SignalOrbit(), preview: SignalOrbit.preview },
-  { title: "Coil", tagline: "Steer a growing line of light to eat signals. Golden bonuses are worth more the faster you reach them.", help: "Arrows  steer   ·   P  pause   ·   Esc  back", touch: [["◀", "ArrowLeft"], ["▲", "ArrowUp"], ["▼", "ArrowDown"], ["▶", "ArrowRight"]], swipe: true, create: () => new Coil(), preview: Coil.preview },
-  { title: "Shatter", tagline: "Break every brick with the ball. Tough bricks take two hits; catch falling power-ups.", help: "← →  or mouse  move   ·   Space  launch   ·   P  pause   ·   Esc  back", touch: [["◀", "ArrowLeft"], ["Launch", " "], ["▶", "ArrowRight"]], create: () => new Shatter(), preview: Shatter.preview },
-  { title: "Drift", tagline: "Fly through a field of rocks and blast them apart. Big rocks split into faster small ones.", help: "← →  turn   ·   ↑  thrust   ·   Space  fire   ·   P  pause   ·   Esc  back", touch: [["⟲", "ArrowLeft"], ["⟳", "ArrowRight"], ["Thrust", "ArrowUp"], ["Fire", " "]], create: () => new Drift(), preview: Drift.preview },
-  { title: "Nightline", tagline: "Run the rooftops of a city at night. Jump the gaps, double-jump in the air, dodge vents, grab signals.", help: "Space or ↑  jump (twice to double-jump)   ·   P  pause   ·   Esc  back", touch: [["Jump", " "]], tap: " ", create: () => new Nightline(), preview: Nightline.preview },
+  { title: "Rally", tagline: "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", help: "↑ ↓  move   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W S", touch: [["▲", "ArrowUp"], ["▼", "ArrowDown"]], create: () => new Rally(), preview: Rally.preview },
+  { title: "Stackfall", tagline: "Rotate and drop falling blocks to clear full rows. It gets faster every level.", help: "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: D-pad move, Ⓐ rotate, Ⓧ drop   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D, F rotate, H drop", touch: [["◀", "ArrowLeft"], ["⟳", "ArrowUp"], ["▼", "ArrowDown"], ["▶", "ArrowRight"], ["Drop", " "]], create: () => new Stackfall(), preview: Stackfall.preview },
+  { title: "Signal Orbit", tagline: "Orbit the broadcast tower, hop between rings, catch signals and dodge the static.", help: "↑ ↓  change ring   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: ↑ or Ⓐ out, ↓ or Ⓑ in   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W out, S in", touch: [["▼ In", "ArrowDown"], ["▲ Out", "ArrowUp"]], create: () => new SignalOrbit(), preview: SignalOrbit.preview },
+  { title: "Coil", tagline: "Steer a growing line of light to eat signals. Golden bonuses are worth more the faster you reach them.", help: "Arrows  steer   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D", touch: [["◀", "ArrowLeft"], ["▲", "ArrowUp"], ["▼", "ArrowDown"], ["▶", "ArrowRight"]], swipe: true, create: () => new Coil(), preview: Coil.preview },
+  { title: "Shatter", tagline: "Break every brick with the ball. Tough bricks take two hits; catch falling power-ups.", help: "← →  or mouse  move   ·   Space  launch   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: ← → move, Ⓐ launch   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard A D, F launch", touch: [["◀", "ArrowLeft"], ["Launch", " "], ["▶", "ArrowRight"]], create: () => new Shatter(), preview: Shatter.preview },
+  { title: "Drift", tagline: "Fly through a field of rocks and blast them apart. Big rocks split into faster small ones.", help: "← →  turn   ·   ↑  thrust   ·   Space  fire   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: ← → turn, ↑ or Ⓑ thrust, Ⓐ fire   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard A D turn, W thrust, F fire", touch: [["⟲", "ArrowLeft"], ["⟳", "ArrowRight"], ["Thrust", "ArrowUp"], ["Fire", " "]], create: () => new Drift(), preview: Drift.preview },
+  { title: "Nightline", tagline: "Run the rooftops of a city at night. Jump the gaps, double-jump in the air, dodge vents, grab signals.", help: "Space or ↑  jump (twice to double-jump)   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController: Ⓐ jump   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W or F jump", touch: [["Jump", " "]], tap: " ", create: () => new Nightline(), preview: Nightline.preview },
   // Still Life, Headcount, Rebound and Showdown are pages of their own (3D), shown in a frame instead of on the shared canvas.
-  { title: "Still Life", tagline: "Time moves only when you move. Freeze, read the bullets in the air, then clear each room. Throw an empty gun to stun.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  shoot   ·   Right-click or Q  throw   ·   E  swap gun   ·   V  view: overhead, first or third person (the mouse looks around)   ·   P  pause   ·   Esc  back", page: "games/still-life/index.html", preview: StillLife.preview },
-  { title: "Headcount", tagline: "Lead a squad down a neon city road at night. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", help: "← →  or mouse  steer (drag on a touch screen)   ·   P  pause   ·   Esc  back", page: "games/headcount/index.html", preview: Headcount.preview },
-  { title: "Rebound", tagline: "Neon dodgeball against the Vanguard. Hit them to knock them out, catch their throws to bring a teammate back, block with a ball and charge up a power shot. Win two rounds to take each match.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  throw (hold to power up)   ·   Space or right-click  catch or block   ·   Shift  dodge   ·   P  pause   ·   Esc  back", page: "games/rebound/index.html", preview: Rebound.preview },
-  { title: "Showdown", tagline: "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", help: "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block (time it to parry)   ·   U  Overdrive   ·   P  pause   ·   Esc  back", page: "games/showdown/index.html", preview: Showdown.preview },
+  { title: "Still Life", tagline: "Time moves only when you move. Freeze, read the bullets in the air, then clear each room. Throw an empty gun to stun.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  shoot   ·   Right-click or Q  throw   ·   E  swap gun   ·   V  view: overhead, first or third person (the mouse looks around)   ·   P  pause   ·   Esc  back\nController: left stick move, right stick aim, Ⓐ shoot, Ⓑ throw, Ⓧ swap, ⋯ view   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", page: "games/still-life/index.html", preview: StillLife.preview },
+  { title: "Headcount", tagline: "Lead a squad down a neon city road at night. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", help: "← →  or mouse  steer (drag on a touch screen)   ·   P  pause   ·   Esc  back\nController: stick steer, Start pause, Ⓑ back   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", page: "games/headcount/index.html", preview: Headcount.preview },
+  { title: "Rebound", tagline: "Neon dodgeball against the Vanguard. Hit them to knock them out, catch their throws to bring a teammate back, block with a ball and charge up a power shot. Win two rounds to take each match.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  throw (hold to power up)   ·   Space or right-click  catch or block   ·   Shift  dodge   ·   P  pause   ·   Esc  back\nController: stick move, Ⓐ throw (hold), Ⓑ catch, Ⓧ dodge   ·   2 players together: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard arrows, , catch, . throw, / dodge", page: "games/rebound/index.html", preview: Rebound.preview },
+  { title: "Showdown", tagline: "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", help: "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block (time it to parry)   ·   U  Overdrive   ·   P  pause   ·   Esc  back\nController: stick move, Ⓧ punch, Ⓐ kick, Ⓨ special, R2 Overdrive   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the title screen", page: "games/showdown/index.html", preview: Showdown.preview },
 ];
 
 /** Runs one game on a canvas: ~60 fps, scaled to fit, paused when hidden or unfocused. */
 export class GameRunner {
   constructor(canvas) {
     this.canvas = canvas; this.game = null; this.last = 0;
+    this.pads = createPads(2); // controllers: the first is player 1, the second player 2
+    /** Set by the app: a player pressed Ⓑ to leave (on the start, pause or game-over screen). */
+    this.onBack = null;
     const keys = new Set([" ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
     canvas.addEventListener("keydown", (e) => { if (!this.game || e.key === "Escape") return; if (keys.has(e.key)) e.preventDefault(); if (!e.repeat) this.game.keyDown(e.key); });
     canvas.addEventListener("keyup", (e) => this.game?.keyUp(e.key));
@@ -846,6 +1092,7 @@ export class GameRunner {
   }
   start(info, touchBar) {
     this.stop(); this.info = info; this.game = info.create(); this.last = performance.now();
+    this.pads = createPads(2); // a button already held (the one that opened the game) is not a press
     if (touchBar) this.buildTouch(touchBar, info);
     this.canvas.focus(); this.loop();
   }
@@ -879,6 +1126,11 @@ export class GameRunner {
     this.frame = requestAnimationFrame(() => this.loop());
     if (!this.game || !this.canvas.isConnected || this.canvas.offsetParent === null) { this.game?.pause(); return; }
     const now = performance.now(), dt = Math.min(0.05, (now - this.last) / 1000); this.last = now;
+    if (document.hasFocus()) {
+      const was = this.game.phase;
+      if (this.game.pad(this.pads(), dt) === "back") { this.onBack?.(); return; }
+      if (was !== "playing" && this.game.phase === "playing") this.canvas.focus(); // so blur pauses it again
+    }
     if (this.game.phase === "playing") this.game.step(dt);
     if (document.pointerLockElement === this.canvas && !this.game.wantsPointerLock?.()) document.exitPointerLock();
     const g = this.canvas.getContext("2d"), { dpr, scale, ox, oy } = this.layout();

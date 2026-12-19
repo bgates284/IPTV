@@ -6,6 +6,7 @@ import { Player } from "./player.js";
 import { STYLES, STYLE_NAMES, Visualizer } from "./visualizer.js";
 import { Details } from "./details.js";
 import { GAMES, GameRunner, best, drawPreview, submit } from "./games.js";
+import { createPads } from "../games/shared/pads.js";
 import { openSettings, openThemes } from "./dialogs.js";
 import * as dirs from "./directories.js";
 import * as theme from "./theme.js";
@@ -60,6 +61,7 @@ const details = new Details($("details"), {
   onPerson: (person) => openDetails({ person }), onOpen: (card) => openDetails({ card }), findInLibrary,
 });
 const games = new GameRunner($("game-canvas"));
+games.onBack = () => showGamesMenu(); // Ⓑ on a controller
 let pageGame = null; // a game shown in #game-frame (one with a page of its own) while it is open
 const search = $("search");
 const isFavorite = (c) => settings.favorites.has(c.url) || (c.kind === "Series" && settings.favorites.has(seriesFavoriteKey(c)));
@@ -747,15 +749,135 @@ function renderGamesMenu() {
   }));
   requestAnimationFrame(() => [...menu.querySelectorAll("canvas")].forEach((c, i) => drawPreview(c, GAMES[i])));
 }
-$("games-menu").addEventListener("keydown", (e) => {
-  const tiles = [...$("games-menu").children]; if (!tiles.length) return;
+function moveGameSelection(key) {
+  const tiles = [...$("games-menu").children]; if (!tiles.length) return false;
   const cols = Math.max(1, Math.round($("games-menu").clientWidth / tiles[0].offsetWidth));
-  const move = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[e.key];
-  if (move) { gameSelected = Math.max(0, Math.min(tiles.length - 1, gameSelected + move)); tiles.forEach((t, i) => t.classList.toggle("selected", i === gameSelected)); tiles[gameSelected].scrollIntoView({ block: "nearest" }); }
-  else if (e.key === "Enter" || e.key === " ") launchGame(GAMES[gameSelected]);
-  else return;
-  e.preventDefault();
+  const move = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[key];
+  if (!move) return false;
+  gameSelected = Math.max(0, Math.min(tiles.length - 1, gameSelected + move)); tiles.forEach((t, i) => t.classList.toggle("selected", i === gameSelected)); tiles[gameSelected].scrollIntoView({ block: "nearest" });
+  return true;
+}
+$("games-menu").addEventListener("keydown", (e) => {
+  if (moveGameSelection(e.key)) e.preventDefault();
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); launchGame(GAMES[gameSelected]); }
 });
+// A controller moves around the games menu too: the D-pad or stick picks a game (held, it repeats) and Ⓐ starts it.
+const menuPads = createPads(2);
+let menuRepeat = 0, menuLast = 0;
+(function pollMenuPads(now) {
+  requestAnimationFrame(pollMenuPads);
+  const dt = Math.min(0.1, (now - menuLast) / 1000 || 0); menuLast = now;
+  const states = menuPads(); // read every frame, so a press made elsewhere is not seen as new here
+  if ($("games-menu-view").hidden || $("games-menu").offsetParent === null || !document.hasFocus() || document.activeElement !== $("games-menu")) return;
+  for (const s of states) if (s.pressed("a") || s.pressed("start")) { launchGame(GAMES[gameSelected]); return; }
+  const held = (n) => states.some((s) => s.held[n]), dir = held("right") ? "ArrowRight" : held("left") ? "ArrowLeft" : held("down") ? "ArrowDown" : held("up") ? "ArrowUp" : null;
+  if (!dir) { menuRepeat = 0; return; }
+  if (states.some((s) => ["up", "down", "left", "right"].some((n) => s.pressed(n)))) menuRepeat = 0.35;
+  else if ((menuRepeat -= dt) > 0) return;
+  else menuRepeat = 0.12;
+  moveGameSelection(dir);
+})(performance.now());
+// ---- Controllers: the whole app ---------------------------------------------------------------------------
+// Either controller runs the app, as the keyboard does:
+//   Browsing  D-pad / left stick move · Ⓐ open · Ⓑ back (and to the menu) · Ⓧ favorite · Ⓨ search
+//             L1 / R1 previous / next section · ⋯ expand the player · ☰ play / pause what is playing
+//   Watching  ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · ⋯ expand
+//   Dialogs   D-pad moves between controls · Ⓐ press · Ⓑ close
+// Games (and the focused games list) read the controllers themselves. Browsers don't let a controller press
+// switch the page to full screen, so ⋯ expands the player in the window instead.
+const appPads = createPads(2);
+const FOCUSABLE = "button:not([disabled]), a[href], input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea, [tabindex]:not([tabindex='-1'])";
+let appDir = null, appRepeatAt = 0, appLast = 0;
+function sendKey(key, target = document.activeElement || document.body) {
+  const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  target.dispatchEvent(e); return e.defaultPrevented;
+}
+// Moves focus to the nearest control in a direction (for buttons, which have no arrow keys of their own).
+function moveFocus(dir, root = document) {
+  const from = document.activeElement, r = from && from !== document.body ? from.getBoundingClientRect() : null;
+  if (!r) { (root.querySelector?.(FOCUSABLE) ?? null)?.focus(); return; }
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let best = null, bestScore = Infinity;
+  for (const el of root.querySelectorAll(FOCUSABLE)) {
+    if (el === from || el.closest("[hidden]") || !el.getClientRects().length) continue;
+    const b = el.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+    const along = dir === "ArrowRight" ? x - cx : dir === "ArrowLeft" ? cx - x : dir === "ArrowDown" ? y - cy : cy - y;
+    if (along <= 4) continue;
+    const across = dir === "ArrowRight" || dir === "ArrowLeft" ? Math.abs(y - cy) : Math.abs(x - cx);
+    const score = along + across * 2;
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  best?.focus(); best?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}
+// Ⓐ: what Enter does where focus is; a button, link or tick box with nothing listening for Enter is pressed.
+function padActivate() {
+  const el = document.activeElement;
+  if (!el || el === document.body) { focusContent(); return; }
+  if (sendKey("Enter", el)) return;
+  if (el.matches("button, a[href], summary, input[type=checkbox], input[type=radio], [role=button], [role=option]")) el.click();
+  else if (el.tagName === "SELECT") el.showPicker?.();
+}
+// Ⓑ: close what is open, else the player goes back to the library, else focus goes to the section menu.
+function padBack() {
+  if (!$("playback").hidden) { if (document.body.classList.contains("expanded")) setExpanded(false); else showLibrary(); return; }
+  if (details.visible) { details.episodesOpen ? details.closeEpisodes() : detailsBack(); return; }
+  if (inNews && !$("library-view").hidden) { exitNews(); return; }
+  if (document.activeElement === search && search.value) { search.value = ""; applyFilters(); return; }
+  focusMenu();
+}
+function stepSection(by) {
+  const order = [...navButtons.keys()].filter((n) => n !== "Settings" && navButtons.get(n).offsetParent !== null);
+  const at = order.indexOf(view); if (at < 0) return;
+  navButtons.get(order[(at + by + order.length) % order.length]).click();
+  focusContent();
+}
+(function pollAppPads(now) {
+  requestAnimationFrame(pollAppPads);
+  const states = appPads(); // read every frame, so a press made while away is not seen as new later
+  if (!document.hasFocus() || !$("game-view").hidden) { appDir = null; return; }
+  const pressed = (n) => states.some((s) => s.pressed(n)), held = (n) => states.some((s) => s.held[n]);
+  // One direction at a time, repeating while held.
+  const dirNow = held("up") ? "ArrowUp" : held("down") ? "ArrowDown" : held("left") ? "ArrowLeft" : held("right") ? "ArrowRight" : null;
+  let step = null;
+  if (dirNow && dirNow !== appDir) { step = dirNow; appRepeatAt = now + 380; }
+  else if (dirNow && now >= appRepeatAt) { step = dirNow; appRepeatAt = now + 110; }
+  appDir = dirNow;
+  const modal = $("modal-root");
+  if (modal.childElementCount) {
+    if (step) { const inList = document.activeElement?.matches?.("[role=listbox], [role=listbox] *, select"); if (!(inList && sendKey(step))) moveFocus(step, modal); }
+    if (pressed("a")) padActivate();
+    if (pressed("b")) sendKey("Escape");
+    return;
+  }
+  const playing = !$("playback").hidden;
+  if (playing) {
+    if (pressed("b")) { padBack(); return; }
+    if (pressed("a") || pressed("start")) { player.togglePause(); return; }
+    if (pressed("select")) { setExpanded(!document.body.classList.contains("expanded")); return; }
+    if (pressed("x")) { $("player-favorite").click(); return; }
+    if ((step === "ArrowLeft" || step === "ArrowRight") && player.seekable) {
+      const v = player.video; v.currentTime = Math.max(0, Math.min(v.duration - 1, v.currentTime + (step === "ArrowRight" ? 10 : -10)));
+    }
+    if (step === "ArrowUp" || step === "ArrowDown") {
+      settings.volume = Math.max(0, Math.min(100, settings.volume + (step === "ArrowUp" ? 5 : -5)));
+      $("volume").value = settings.volume; player.setVolume(settings.volume / 100); persist();
+    }
+    return;
+  }
+  if (pressed("l1")) { stepSection(-1); return; }
+  if (pressed("r1")) { stepSection(1); return; }
+  if (pressed("b")) { padBack(); return; }
+  if (pressed("start") && current) { player.togglePause(); return; }
+  if (document.activeElement === $("games-menu") && !$("games-menu-view").hidden) return; // the games list reads the controller itself
+  if (step) {
+    const el = document.activeElement;
+    if (!el || el === document.body) focusContent();
+    else if (!sendKey(step, el)) moveFocus(step);
+  }
+  if (pressed("a")) padActivate();
+  if (pressed("x")) sendKey("f");
+  if (pressed("y")) { search.focus(); search.select(); }
+})(performance.now());
 // A game with a page of its own (Still Life, Headcount, Rebound and Showdown, in 3D) runs in a frame; it reports scores and asks to go back by message.
 function launchGame(info) {
   $("games-menu-view").hidden = true; $("game-view").hidden = false;

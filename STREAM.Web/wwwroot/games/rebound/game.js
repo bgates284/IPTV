@@ -13,6 +13,7 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { createPads } from "../shared/pads.js";
 
 const $ = (id) => document.getElementById(id);
 const rand = Math.random, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -463,6 +464,8 @@ for (let i = 0; i < 4; i++) {
 const S = {
   phase: "loading", demo: true, match: 1, round: 1, wins: [0, 0], score: 0, power: 0, time: 0, cd: 0, endT: 0, slow: 0, shake: 0, cheer: 0, hurt: 0,
   you: null, switchT: 0, newBest: false, aim: { x: 0, z: -CL / 2 }, mouse: false, lock: null, held: {}, charging: false, resume: null, winner: -1,
+  // Two players, together: player 2 plays one of your teammates (you2), aiming at the nearest opponent (lock2).
+  two: false, you2: null, switchT2: 0, aim2: { x: 0, z: -CL / 2 }, lock2: null, held2: {}, charging2: false, pad: [{}, {}],
 };
 let teams = [[], []], players = [];
 const inPlay = (p) => p && (p.state === "play" || p.state === "enter");
@@ -491,6 +494,7 @@ function resetRound() {
   }
   balls.forEach((b, i) => Object.assign(b, { x: (i - (BALLS - 1) / 2) * 62, y: BALL_R, z: 0, vx: 0, vy: 0, vz: 0, state: "loose", owner: null, team: -1, thrower: null, power: false, claim: null, trail: [] }));
   S.you = S.demo ? null : teams[0][0]; S.switchT = 0; S.lock = null; S.charging = false; S.winner = -1;
+  S.you2 = S.two && !S.demo ? teams[0][1] : null; S.switchT2 = 0; S.lock2 = null; S.charging2 = false;
   puffs.length = 0;
 }
 
@@ -524,11 +528,20 @@ function launch(p) {
   sfx.throw(r.power);
   if (r.power) { S.power = 0; burst(b.x, b.y, b.z, GOLD, 14, 90); }
 }
-function humanRelease() {
-  const p = S.you; if (!p?.winding) return;
+const isHuman = (p) => !!p && (p === S.you || p === S.you2);
+function humanRelease(p = S.you) {
+  if (!p?.winding) return;
+  const two = p === S.you2, aim = two ? S.aim2 : S.aim, lock = two ? S.lock2 : S.lock;
   const power = S.power >= 1 && p.charge >= 0.95;
-  const target = S.lock && inPlay(S.lock) ? S.lock : null;
-  release(p, { x: S.aim.x, z: S.aim.z, target, lead: 0.6, err: power ? 4 : 14 * (1 - p.charge * 0.5), speed: power ? 1000 : lerp(480, 800, p.charge), power });
+  const target = lock && inPlay(lock) ? lock : null;
+  release(p, { x: aim.x, z: aim.z, target, lead: 0.6, err: power ? 4 : 14 * (1 - p.charge * 0.5), speed: power ? 1000 : lerp(480, 800, p.charge), power });
+}
+/** Player i (0 or 1) presses or lets go of throw: holding a ball it winds up, and letting go throws; otherwise it catches. */
+function throwButton(i, down) {
+  const me = i ? S.you2 : S.you; if (!me || S.phase !== "playing") return;
+  const key = i ? "charging2" : "charging";
+  if (down) { if (me.ball) { startWind(me); S[key] = true; } else tryCatch(me); }
+  else if (S[key]) { S[key] = false; humanRelease(me); }
 }
 function tryCatch(p) {
   // With empty hands this is a catch; holding a ball, it is a block (the ball held out in front deflects a throw).
@@ -537,12 +550,12 @@ function tryCatch(p) {
 }
 function dodge(p, dx, dz) {
   if (p.dodgeCd > 0 || p.state !== "play" || p.release) return;
-  if (p.winding) { p.winding = false; p.throwA = null; p.charge = 0; if (p === S.you) S.charging = false; } // a dodge abandons a wind-up
+  if (p.winding) { p.winding = false; p.throwA = null; p.charge = 0; if (p === S.you) S.charging = false; if (p === S.you2) S.charging2 = false; } // a dodge abandons a wind-up
   const l = Math.hypot(dx, dz); if (l < 0.01) return; dx /= l; dz /= l;
   p.dodgeT = 0.26; p.dodgeCd = 0.75; p.dvx = dx * 400; p.dvz = dz * 400; p.catchT = 0; p.lastDodge = S.time;
   const side = -dx * Math.sin(p.ang) + dz * Math.cos(p.ang);
   p.rig.once(side > 0 ? "dodgeR" : "dodge", { start: 0.05, speed: 1.6, lock: 0.45 });
-  if (p === S.you) sfx.dodge();
+  if (isHuman(p)) sfx.dodge();
 }
 function dropBall(p) {
   const b = p.ball; if (!b) return;
@@ -554,11 +567,12 @@ function knockOut(p, by) {
   p.rig.once("out", { speed: 1.25, lock: 99 });
   if (S.demo) return;
   if (p === S.you) { S.hurt = 0.8; S.switchT = 1.1; }
-  if (p.team === 1 && by === S.you) { addScore(100, "HIT!", p, ACCENT); S.power = Math.min(1, S.power + 0.34); }
+  if (p === S.you2) { S.hurt = 0.8; S.switchT2 = 1.1; }
+  if (p.team === 1 && isHuman(by)) { addScore(100, "HIT!", p, ACCENT); S.power = Math.min(1, S.power + 0.34); }
   else if (p.team === 1) addScore(50, "HIT", p, ACCENT);
   if (p.team === 1 && by?.team === 1) { /* never: a ball only knocks out the other team */ }
   // The thrower taunts if they got you.
-  if (p === S.you && by && inPlay(by) && !by.ball) by.rig.once("taunt", { start: 0.2, speed: 1.3, lock: 1.1 });
+  if (isHuman(p) && by && inPlay(by) && !by.ball) by.rig.once("taunt", { start: 0.2, speed: 1.3, lock: 1.1 });
 }
 function revive(team) {
   const wait = teams[team].filter((q) => q.state === "bench" || q.state === "leave").sort((a, b) => a.downT - b.downT)[0];
@@ -575,15 +589,16 @@ function caught(b, p) {
   if (thrower && inPlay(thrower)) knockOut(thrower, p);
   const back = revive(p.team);
   if (S.demo) return;
-  if (p === S.you) { S.slow = 0.45; S.power = Math.min(1, S.power + 0.5); addScore(200, "CATCH!", p, GOLD); }
+  if (isHuman(p)) { S.slow = 0.45; S.power = Math.min(1, S.power + 0.5); addScore(200, "CATCH!", p, GOLD); }
   else if (p.team === 0) addScore(80, "TEAM CATCH", p, ACCENT);
   if (back && p.team === 0) pop("BACK IN!", back, ACCENT, 1.4);
   if (thrower === S.you) { S.hurt = 0.6; S.switchT = 1.1; }
+  if (thrower === S.you2) { S.hurt = 0.6; S.switchT2 = 1.1; }
 }
 function blocked(b, p) {
   sfx.block(); burst(b.x, b.y, b.z, new THREE.Color(0xffffff), 10, 70); p.hug = 0.25; p.catchT = 0;
   Object.assign(b, { state: "loose", vx: -b.vx * 0.3 + (rand() - 0.5) * 80, vz: -b.vz * 0.3, vy: 170, power: false, team: -1 });
-  if (!S.demo && p === S.you) addScore(40, "BLOCK!", p, ACCENT);
+  if (!S.demo && isHuman(p)) addScore(40, "BLOCK!", p, ACCENT);
 }
 function hitPlayer(b, p) {
   const ang = Math.atan2(-b.vz, -b.vx), facing = Math.cos(ang - p.ang);
@@ -687,9 +702,13 @@ function think(p, dt) {
 }
 
 // ---- Step -----------------------------------------------------------------------------------------------------
-const keyDir = () => {
-  const k = S.held;
-  return [(k.d || k.ArrowRight ? 1 : 0) - (k.a || k.ArrowLeft ? 1 : 0), (k.s || k.ArrowDown ? 1 : 0) - (k.w || k.ArrowUp ? 1 : 0)];
+// Where player i is steering: keys (player 2 on the keyboard has the arrows) plus their controller's stick or D-pad.
+const keyDir = (i = 0) => {
+  const k = i ? S.held2 : S.held, pad = S.pad[i] || {};
+  let x = (k.d || k.ArrowRight ? 1 : 0) - (k.a || k.ArrowLeft ? 1 : 0), z = (k.s || k.ArrowDown ? 1 : 0) - (k.w || k.ArrowUp ? 1 : 0);
+  x += (pad.right ? 1 : 0) - (pad.left ? 1 : 0) + (Math.abs(pad.lx || 0) > 0.25 ? pad.lx : 0);
+  z += (pad.down ? 1 : 0) - (pad.up ? 1 : 0) + (Math.abs(pad.ly || 0) > 0.25 ? pad.ly : 0);
+  return [clamp(x, -1, 1), clamp(z, -1, 1)];
 };
 function stepPlayer(p, dt) {
   const s = SIDE[p.team];
@@ -703,15 +722,16 @@ function stepPlayer(p, dt) {
   let gx = null, gz = null, sp = SPEED;
   if (p.state === "leave" || p.state === "bench") { const b = benchSpot(p); gx = b.x; gz = b.z; sp = SPEED * 0.6; }
   else if (p.state === "enter") { gx = s * 0 + (p.x > 0 ? 1 : -1) * (CW - 30); gz = s * CL * 0.55; sp = SPEED; }
-  const human = p === S.you && S.phase === "playing";
+  const human = isHuman(p) && S.phase === "playing";
   if (S.phase === "playing" && p.state === "play") {
     if (human) {
-      const [mx, mz] = keyDir(); let vx = mx, vz = mz;
-      if (S.touchMove) { vx = S.touchMove.x - p.x; vz = S.touchMove.z - p.z; if (Math.hypot(vx, vz) < 8) vx = vz = 0; }
-      const l = Math.hypot(vx, vz) || 1, speed = SPEED * (p.winding ? 0.55 : 1) * (vx || vz ? 1 : 0);
+      const two = p === S.you2, [mx, mz] = keyDir(two ? 1 : 0); let vx = mx, vz = mz;
+      if (S.touchMove && !two) { vx = S.touchMove.x - p.x; vz = S.touchMove.z - p.z; if (Math.hypot(vx, vz) < 8) vx = vz = 0; }
+      const l = Math.max(1, Math.hypot(vx, vz)), speed = SPEED * (p.winding ? 0.55 : 1) * (vx || vz ? 1 : 0);
       p.vx = vx / l * speed; p.vz = vz / l * speed;
-      // Face where you aim.
-      p.ang = Math.atan2(S.aim.z - p.z, S.aim.x - p.x);
+      // Face where you aim (player 2 always aims at the nearest opponent).
+      const aim = two ? S.aim2 : S.aim;
+      p.ang = Math.atan2(aim.z - p.z, aim.x - p.x);
       if (p.winding) p.charge = Math.min(1, p.charge + dt * 1.15);
     } else {
       think(p, dt);
@@ -801,7 +821,18 @@ function step(dt) {
     for (const t of [0, 1]) if (aliveCount(t) === 0) { roundOver(1 - t); break; }
     if (S.switchT > 0 && (S.switchT -= dt) <= 0) {
       const next = teams[0].filter(inPlay).sort((a, b) => Math.hypot(a.x - S.you.x, a.z - S.you.z) - Math.hypot(b.x - S.you.x, b.z - S.you.z))[0];
-      if (next && !inPlay(S.you)) { S.you = next; next.winding = false; next.release = null; showBanner("Tagged out", "You take over a teammate", "", 1.3); }
+      if (next && !inPlay(S.you) && next !== S.you2) { S.you = next; next.winding = false; next.release = null; showBanner("Tagged out", S.two ? "Player 1 takes over a teammate" : "You take over a teammate", "", 1.3); }
+    }
+    // Player 2 takes over a teammate too, once one is free (otherwise they wait for one to come back in).
+    if (S.you2 && !inPlay(S.you2) && (S.switchT2 -= dt) <= 0) {
+      const next = teams[0].filter((q) => inPlay(q) && q !== S.you).sort((a, b) => Math.hypot(a.x - S.you2.x, a.z - S.you2.z) - Math.hypot(b.x - S.you2.x, b.z - S.you2.z))[0];
+      if (next) { S.you2 = next; next.winding = false; next.release = null; S.charging2 = false; showBanner("Tagged out", "Player 2 takes over a teammate", "", 1.3); }
+    }
+    // Player 2 aims at the nearest opponent.
+    if (S.you2) {
+      const me2 = S.you2;
+      S.lock2 = teams[1].filter(inPlay).sort((a, b) => Math.hypot(a.x - me2.x, a.z - me2.z) - Math.hypot(b.x - me2.x, b.z - me2.z))[0] || null;
+      if (S.lock2) { S.aim2.x = S.lock2.x; S.aim2.z = S.lock2.z; } else { S.aim2.x = me2.x; S.aim2.z = -CL / 2; }
     }
   }
 }
@@ -820,7 +851,7 @@ function syncWorld(dt, real) {
     const base = p.team === 0 ? ACCENT : PINK;
     p.rig.ringMat.color.copy(p.winding ? GOLD : base).multiplyScalar(p.catchT > 0 ? 2 : 1.2);
     p.rig.ring.visible = p.state !== "down";
-    const you = p === S.you && !S.demo && inPlay(p);
+    const you = isHuman(p) && !S.demo && inPlay(p);
     p.rig.you.visible = you; p.rig.marker.visible = you;
     if (you) { p.rig.marker.position.y = CHAR_H + 12 + Math.sin(S.time * 3) * 1.5; p.rig.marker.rotation.y = S.time * 1.5; }
   }
@@ -967,29 +998,50 @@ function start() {
 function startDemo() { S.demo = true; S.wins = [0, 0]; S.round = 1; buildTeams(); startRound(); jumboKey = ""; }
 function pause() {
   if (S.demo || !["playing", "countdown", "roundEnd"].includes(S.phase)) return;
-  S.resume = S.phase; S.phase = "paused"; S.held = {}; S.touchMove = null; if (S.you?.winding) humanRelease();
+  S.resume = S.phase; S.phase = "paused"; S.held = {}; S.held2 = {}; S.touchMove = null;
+  if (S.you?.winding) humanRelease(S.you);
+  if (S.you2?.winding) humanRelease(S.you2);
+  S.charging = S.charging2 = false;
   showCard("Paused", `Score ${fmt(S.score)}   ·   Match ${S.match}   ·   ${S.wins[0]} – ${S.wins[1]}`, "Press Space or P to carry on", "Resume");
 }
 function resume() { if (S.phase !== "paused") return; S.phase = S.resume || "playing"; $("card").hidden = true; canvas.focus(); }
 function gameOver() {
   const score = Math.round(S.score);
-  if (score > best) { best = score; S.newBest = true; store.set("best", best); }
-  tell({ type: "score", score });
+  // Best scores are kept for one player only.
+  if (!S.two && score > best) { best = score; S.newBest = true; store.set("best", best); }
+  if (!S.two) tell({ type: "score", score });
   S.phase = "over";
   showCard("Match lost", `${S.newBest ? "New best!   ·   " : ""}Score ${fmt(score)}   ·   Reached match ${S.match}   ·   Best ${fmt(best)}`, "Press Space to play again", "Play again");
   $("card").classList.toggle("new-best", S.newBest);
   startDemo(); S.phase = "countdown"; S.over = true;
 }
 $("card-button").addEventListener("click", () => { if (S.phase === "paused") resume(); else if (S.demo) start(); });
+/** Turns two players on or off on the title screen: Ⓐ on a second controller, or 2 and 1 on the keyboard. */
+function setTwo(on) {
+  if (S.two === on) return;
+  S.two = on; sfx.ensure();
+  $("card-hint").textContent = on ? "2 players, together · Press Space or Ⓐ to start · 1 (or Ⓑ on controller 2) for one player"
+    : "Press Space to start · 2 players: Ⓐ on a second controller, or press 2";
+}
 const KEYMAP = { ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", w: "w", a: "a", s: "s", d: "d" };
+const ARROWS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 addEventListener("keydown", (e) => {
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].includes(e.key)) e.preventDefault();
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " ", "/"].includes(e.key)) e.preventDefault();
   if (key === "Escape") { tell({ type: "back" }); return; }
   if (key === "m") { sfx.ensure(); sfx.toggle(); syncSound(); return; }
-  if (S.demo) { if (key === " " || key === "Enter") start(); return; }
+  if (S.demo) { if (key === "1" || key === "2") setTwo(key === "2"); else if (key === " " || key === "Enter") start(); return; }
   if (key === "p" || (S.phase === "paused" && (key === " " || key === "Enter"))) { if (S.phase === "paused") resume(); else pause(); return; }
   if (S.phase === "paused") return;
+  // With two players, the arrows and , . / are player 2's: move, catch, throw (hold) and dodge.
+  if (S.two && (ARROWS.has(key) || key === "," || key === "." || key === "/")) {
+    if (ARROWS.has(key)) S.held2[key] = true;
+    const me2 = S.you2; if (!me2 || S.phase !== "playing" || e.repeat) return;
+    if (key === ",") tryCatch(me2);
+    if (key === ".") throwButton(1, true);
+    if (key === "/") { const [mx, mz] = keyDir(1); dodge(me2, mx || (Math.cos(me2.ang + Math.PI / 2) > 0 ? -1 : 1) * (mz ? 0 : 1), mz); }
+    return;
+  }
   if (KEYMAP[key]) S.held[KEYMAP[key]] = true;
   const me = S.you; if (!me || S.phase !== "playing" || e.repeat) return;
   if (key === " ") tryCatch(me);
@@ -998,9 +1050,47 @@ addEventListener("keydown", (e) => {
 });
 addEventListener("keyup", (e) => {
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (S.two && ARROWS.has(key)) { S.held2[key] = false; return; }
+  if (S.two && key === ".") { throwButton(1, false); return; }
   if (KEYMAP[key]) S.held[KEYMAP[key]] = false;
   if (key === "f" && S.charging) { S.charging = false; humanRelease(); }
 });
+// Controllers (the first is player 1, the second player 2): stick or D-pad to move, Ⓐ or a right bumper or trigger
+// to throw (hold to wind up) or catch with empty hands, Ⓑ or a left bumper or trigger to catch or block, Ⓧ to dodge,
+// Start to pause. Player 1's right stick moves the aim; left alone, the throw locks on to the nearest opponent.
+const pads = createPads(2);
+const THROW = ["a", "r1", "r2"], CATCH = ["b", "l1", "l2"];
+function pollPads(dt) {
+  const states = pads();
+  S.pad = states.map((s) => s.held);
+  for (let i = 0; i < states.length; i++) {
+    const s = states[i], p = s.pressed;
+    if (S.demo) {
+      if (i === 1 && (p("a") || p("start"))) { setTwo(true); continue; }
+      if (i === 1 && p("b")) { setTwo(false); continue; }
+      if (i === 0 && (p("a") || p("start"))) { start(); return; }
+      if (i === 0 && p("b")) { tell({ type: "back" }); return; }
+      continue;
+    }
+    if (S.phase === "paused") {
+      if (p("a") || p("start")) { resume(); return; }
+      if (p("b")) { tell({ type: "back" }); return; }
+      continue;
+    }
+    if (p("start")) { pause(); return; }
+    if (S.phase !== "playing" || (i === 1 && !S.two)) continue;
+    const me = i ? S.you2 : S.you; if (!me) continue;
+    if (THROW.some(p)) throwButton(i, true);
+    else if (S[i ? "charging2" : "charging"] && !THROW.some((b) => s.held[b])) throwButton(i, false);
+    if (CATCH.some(p)) tryCatch(me);
+    if (p("x")) { const [mx, mz] = keyDir(i); dodge(me, mx || (Math.cos(me.ang + Math.PI / 2) > 0 ? -1 : 1) * (mz ? 0 : 1), mz); }
+    // Player 1's right stick moves the aim reticle.
+    if (i === 0 && (Math.abs(s.held.rx) > 0.2 || Math.abs(s.held.ry) > 0.2)) {
+      S.mouse = true;
+      S.aim.x = clamp(S.aim.x + s.held.rx * 520 * dt, -CW - 60, CW + 60); S.aim.z = clamp(S.aim.z + s.held.ry * 520 * dt, -CL - 60, CL + 60);
+    } else if (i === 0 && (Math.abs(s.held.lx) > 0.25 || Math.abs(s.held.ly) > 0.25 || s.held.left || s.held.right || s.held.up || s.held.down)) S.mouse = false;
+  }
+}
 const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hitV = new THREE.Vector3();
 function aimFrom(clientX, clientY) {
   const r = canvas.getBoundingClientRect();
@@ -1046,7 +1136,7 @@ syncSound();
 showCard("REBOUND", $("card-line").textContent, "Loading the players…", "Play");
 loadAssets((n, total) => { $("card-hint").textContent = `Loading the players… ${n} / ${total}`; }).then(() => {
   S.phase = "countdown"; startDemo();
-  $("card-hint").textContent = "Press Space to start"; $("card-button").disabled = false;
+  $("card-hint").textContent = "Press Space to start · 2 players: Ⓐ on a second controller, or press 2"; $("card-button").disabled = false;
 });
 let last = performance.now();
 function frame(now) {
@@ -1054,6 +1144,7 @@ function frame(now) {
   const real = Math.min(0.05, (now - last) / 1000); last = now;
   let dt = real;
   if (S.slow > 0) { S.slow -= real; dt *= 0.35; }
+  if (S.phase !== "loading") pollPads(real);
   if (["playing", "countdown", "roundEnd"].includes(S.phase)) step(dt);
   const visual = S.phase === "paused" || S.phase === "loading" ? 0 : dt;
   if (S.phase !== "loading") syncWorld(visual, S.phase === "paused" ? 0 : real);

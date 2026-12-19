@@ -54,26 +54,106 @@ internal abstract class GameBase : Control
     protected abstract void Restart();
     protected abstract void Step(float dt);
     protected abstract void Render(Graphics g);
+    /// <summary>Player 1's input: the keyboard, the mouse and the first controller.</summary>
     protected virtual void Key(Keys key, bool down) { }
+    /// <summary>Player 2's input, with the same keys player 1 uses: the second controller, or W A S D, F and G on the keyboard.</summary>
+    protected virtual void Key2(Keys key, bool down) { }
+    /// <summary>The key a controller button stands for in this game. Directions are the arrow keys; Ⓐ is Space.</summary>
+    protected virtual Keys PadKey(Pad button) => button switch
+    {
+        Pad.Up => Keys.Up, Pad.Down => Keys.Down, Pad.Left => Keys.Left, Pad.Right => Keys.Right, Pad.A => Keys.Space, _ => Keys.None,
+    };
+    /// <summary>Whether held left and right repeat, as a held key does (Stackfall moves a piece along).</summary>
+    protected virtual bool RepeatSideways => false;
     protected virtual string OverTitle => "Game over";
     protected virtual string ScoreLine => $"Score {score:N0}   ·   Best {GameScores.Best(Title):N0}";
+    /// <summary>What two players do together, for the start screen: "versus" or "together".</summary>
+    protected virtual string TwoPlayerMode => "together";
+    /// <summary>1 or 2. A second player joins on the start screen (Ⓐ on a second controller, or 2 on the keyboard).</summary>
+    protected int players = 1;
+    protected bool Two => players == 2;
+    protected static readonly Color P2Color = Color.FromArgb(255, 77, 141);
+
+    /// <summary>The player asked to leave (Ⓑ on the start, pause or game-over screen).</summary>
+    public event EventHandler? BackRequested;
+
+    private readonly Pad[] padHeld = new Pad[2];
+    private readonly float[] repeatIn = new float[2];
 
     protected GameBase()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         BackColor = Theme.Background; TabStop = true;
+        GamePads.Start();
+        for (int p = 0; p < 2; p++) padHeld[p] = GamePads.Read(p); // the press that opened the game doesn’t also start it
         // The loop runs for the game's lifetime (games are disposed when closed); while the game is not on
         // screen it only pauses, so returning shows the pause overlay instead of a lost game.
         timer.Tick += (_, _) =>
         {
             double now = clock.Elapsed.TotalSeconds; float dt = (float)Math.Min(0.05, now - last); last = now;
-            if (!Visible) { if (phase == Phase.Playing) phase = Phase.Paused; return; }
+            if (!Visible) { if (phase == Phase.Playing) Pause(); return; }
+            if (Focused && Form.ActiveForm != null) PollPads(dt);
             if (phase == Phase.Playing) Step(dt);
             Invalidate();
         };
         clock.Start(); timer.Start();
     }
-    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); if (phase == Phase.Playing) phase = Phase.Paused; }
+
+    private void PollPads(float dt)
+    {
+        for (int p = 0; p < 2; p++)
+        {
+            Pad now = GamePads.Read(p), was = padHeld[p], pressed = now & ~was;
+            if (phase != Phase.Playing)
+            {
+                padHeld[p] = now;
+                if (phase is Phase.Ready or Phase.Over)
+                {
+                    // A second controller joins with Ⓐ or Start, and leaves again with Ⓑ.
+                    if (p == 1 && (pressed & (Pad.A | Pad.Start)) != 0 && !Two) { players = 2; continue; }
+                    if (p == 1 && (pressed & Pad.B) != 0 && Two) { players = 1; continue; }
+                    if ((pressed & (Pad.A | Pad.Start)) != 0) { Begin(); return; }
+                    if (p == 0 && (pressed & Pad.B) != 0) { BackRequested?.Invoke(this, EventArgs.Empty); return; }
+                }
+                else if (phase == Phase.Paused)
+                {
+                    if ((pressed & (Pad.A | Pad.Start)) != 0) { Resume(); return; }
+                    if ((pressed & Pad.B) != 0) { BackRequested?.Invoke(this, EventArgs.Empty); return; }
+                }
+                continue;
+            }
+            if ((pressed & Pad.Start) != 0) { Pause(); return; }
+            if (p == 1 && !Two) { padHeld[p] = now; continue; }
+            Pad changed = now ^ was;
+            foreach (Pad b in Buttons)
+            {
+                if ((changed & b) == 0) continue;
+                var key = PadKey(b);
+                if (key != Keys.None) Send(p, key, (now & b) != 0);
+                if (phase != Phase.Playing) { padHeld[p] = now; return; }
+            }
+            padHeld[p] = now;
+            // Held left or right repeats like a held key, after a short wait.
+            Pad side = now & (Pad.Left | Pad.Right);
+            if (!RepeatSideways || side == Pad.None || (pressed & side) != 0) { repeatIn[p] = 0.17f; continue; }
+            if ((repeatIn[p] -= dt) <= 0) { repeatIn[p] = 0.05f; Send(p, PadKey(side.HasFlag(Pad.Left) ? Pad.Left : Pad.Right), true); }
+        }
+    }
+    private static readonly Pad[] Buttons = { Pad.Up, Pad.Down, Pad.Left, Pad.Right, Pad.A, Pad.B, Pad.X, Pad.Y, Pad.L1, Pad.R1, Pad.Select };
+    private void Send(int player, Keys key, bool down) { if (player == 0) Key(key, down); else Key2(key, down); }
+    /// <summary>Lets go of every controller button a game still thinks is held, so nothing sticks across a pause.</summary>
+    private void ReleasePads()
+    {
+        for (int p = 0; p < 2; p++)
+        {
+            foreach (Pad b in Buttons) if ((padHeld[p] & b) != 0 && PadKey(b) is var key && key != Keys.None) Send(p, key, false);
+            padHeld[p] = GamePads.Read(p); // what is still held when play goes on does nothing until it is pressed again
+        }
+    }
+    private void Begin() { score = 0; newBest = false; Restart(); phase = Phase.Playing; for (int p = 0; p < 2; p++) padHeld[p] = GamePads.Read(p); }
+    private void Pause() { if (phase != Phase.Playing) return; ReleasePads(); phase = Phase.Paused; }
+    private void Resume() { phase = Phase.Playing; for (int p = 0; p < 2; p++) padHeld[p] = GamePads.Read(p); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Pause(); }
     protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); }
     /// <summary>Maps a point on the control to the game's logical play area.</summary>
     protected PointF ToLogical(Point p)
@@ -86,12 +166,27 @@ internal abstract class GameBase : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e); e.Handled = true; e.SuppressKeyPress = true;
-        if (phase is Phase.Ready or Phase.Over) { if (e.KeyCode is Keys.Space or Keys.Enter) { score = 0; newBest = false; Restart(); phase = Phase.Playing; } return; }
-        if (e.KeyCode == Keys.P || (phase == Phase.Paused && e.KeyCode is Keys.Space or Keys.Enter)) { phase = phase == Phase.Paused ? Phase.Playing : Phase.Paused; return; }
-        if (phase == Phase.Playing) Key(e.KeyCode, true);
+        if (phase is Phase.Ready or Phase.Over)
+        {
+            if (e.KeyCode is Keys.D1 or Keys.NumPad1) players = 1;
+            else if (e.KeyCode is Keys.D2 or Keys.NumPad2) players = 2;
+            else if (e.KeyCode is Keys.Space or Keys.Enter) Begin();
+            return;
+        }
+        if (e.KeyCode == Keys.P || (phase == Phase.Paused && e.KeyCode is Keys.Space or Keys.Enter)) { if (phase == Phase.Paused) Resume(); else Pause(); return; }
+        if (phase == Phase.Playing) KeyboardKey(e.KeyCode, true);
     }
-    protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (phase == Phase.Playing) Key(e.KeyCode, false); }
-    protected void EndGame() { phase = Phase.Over; newBest = GameScores.Submit(Title, score); }
+    protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (phase == Phase.Playing) KeyboardKey(e.KeyCode, false); }
+    /// <summary>With two players, W A S D steer player 2 and F, G and H are their Ⓐ, Ⓑ and Ⓧ; player 1 keeps the arrows and Space.</summary>
+    private void KeyboardKey(Keys key, bool down)
+    {
+        if (!Two) { Key(key, down); return; }
+        Pad p2 = key switch { Keys.W => Pad.Up, Keys.S => Pad.Down, Keys.A => Pad.Left, Keys.D => Pad.Right, Keys.F => Pad.A, Keys.G => Pad.B, Keys.H => Pad.X, _ => Pad.None };
+        if (p2 == Pad.None) Key(key, down);
+        else if (PadKey(p2) is var k && k != Keys.None) Key2(k, down);
+    }
+    /// <summary>Ends the game. Best scores are kept for one player only.</summary>
+    protected void EndGame() { phase = Phase.Over; newBest = !Two && GameScores.Submit(Title, score); ReleasePads(); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -108,11 +203,19 @@ internal abstract class GameBase : Control
         using (var dim = new SolidBrush(Color.FromArgb(phase == Phase.Paused ? 150 : 185, 10, 12, 20))) using (var frame = Theme.Round(new RectangleF(0, 0, size.Width, size.Height), 18)) g.FillPath(dim, frame);
         float mid = size.Height / 2;
         string heading = phase switch { Phase.Ready => Title, Phase.Paused => "Paused", _ => OverTitle };
-        string line = phase switch { Phase.Ready => "Press Space to start", Phase.Paused => "Press P to resume", _ => newBest ? "New best!   ·   " + ScoreLine : ScoreLine };
-        string hint = phase switch { Phase.Over => "Press Space to play again", Phase.Ready => GameScores.Best(Title) > 0 ? $"Best {GameScores.Best(Title):N0}" : "", _ => "" };
+        bool pads = GamePads.Count > 0;
+        string line = phase switch { Phase.Ready => pads ? "Press Space or Ⓐ to start" : "Press Space to start", Phase.Paused => pads ? "Press P or Ⓐ to resume   ·   Ⓑ  back to Games" : "Press P to resume", _ => newBest ? "New best!   ·   " + ScoreLine : ScoreLine };
+        string hint = phase switch { Phase.Over => pads ? "Press Space or Ⓐ to play again" : "Press Space to play again", Phase.Ready => !Two && GameScores.Best(Title) > 0 ? $"Best {GameScores.Best(Title):N0}" : "", _ => "" };
         Say(g, heading, 40, FontStyle.Bold, Color.White, mid - 60, size.Width);
         Say(g, line, 18, FontStyle.Regular, newBest && phase == Phase.Over ? Accent : Color.FromArgb(210, 214, 228), mid + 2, size.Width);
         if (hint.Length > 0) Say(g, hint, 14, FontStyle.Regular, Muted, mid + 40, size.Width);
+        if (phase is Phase.Ready or Phase.Over)
+        {
+            string who = Two
+                ? $"2 players, {TwoPlayerMode}  ·  P2: controller 2, or W A S D + F G  ·  1 for one player"
+                : GamePads.Count > 1 ? "Player 2: press Ⓐ on controller 2, or press 2" : "Press 2 for two players";
+            Say(g, who, 13, FontStyle.Regular, Two ? P2Color : Muted, mid + 70, size.Width);
+        }
     }
     protected static void Say(Graphics g, string text, float size, FontStyle style, Color color, float y, float width, float x = 0, StringAlignment align = StringAlignment.Center)
     {
@@ -137,13 +240,14 @@ internal sealed class RallyGame : GameBase
     private const float W = 800, H = 500, PaddleW = 12, PaddleH = 92, Ball = 12, ToWin = 7;
     private float playerY, cpuY, ballX, ballY, vx, vy, serveDelay;
     private int playerPoints, cpuPoints, rally, longest;
-    private bool up, down;
+    private bool up, down, up2, down2;
     public override string Title => "Rally";
+    protected override string TwoPlayerMode => "versus";
     protected override SizeF Logical => new(W, H);
-    protected override string OverTitle => playerPoints > cpuPoints ? "You win!" : "Computer wins";
-    protected override string ScoreLine => $"{playerPoints} – {cpuPoints}   ·   Longest rally {longest}   ·   Best {GameScores.Best(Title)}";
+    protected override string OverTitle => Two ? (playerPoints > cpuPoints ? "Player 1 wins!" : "Player 2 wins!") : playerPoints > cpuPoints ? "You win!" : "Computer wins";
+    protected override string ScoreLine => Two ? $"{playerPoints} – {cpuPoints}   ·   Longest rally {longest}" : $"{playerPoints} – {cpuPoints}   ·   Longest rally {longest}   ·   Best {GameScores.Best(Title)}";
     public RallyGame() { Restart(); }
-    protected override void Restart() { playerY = cpuY = (H - PaddleH) / 2; playerPoints = cpuPoints = longest = 0; Serve(rng.Next(2) == 0 ? -1 : 1); }
+    protected override void Restart() { up = down = up2 = down2 = false; playerY = cpuY = (H - PaddleH) / 2; playerPoints = cpuPoints = longest = 0; Serve(rng.Next(2) == 0 ? -1 : 1); }
     private void Serve(int direction)
     {
         ballX = W / 2; ballY = H / 2; rally = 0; serveDelay = 0.9f;
@@ -155,13 +259,22 @@ internal sealed class RallyGame : GameBase
         if (key is Keys.Up or Keys.W) up = isDown;
         if (key is Keys.Down or Keys.S) down = isDown;
     }
+    protected override void Key2(Keys key, bool isDown)
+    {
+        if (key == Keys.Up) up2 = isDown;
+        if (key == Keys.Down) down2 = isDown;
+    }
     protected override void Step(float dt)
     {
         playerY = Math.Clamp(playerY + ((down ? 1 : 0) - (up ? 1 : 0)) * 560 * dt, 10, H - PaddleH - 10);
-        // The computer tracks the ball only while it approaches, a little slower than the ball can get.
-        float aim = vx > 0 ? ballY - PaddleH / 2 + MathF.Sin(rally * 1.7f) * 22 : (H - PaddleH) / 2;
-        float cpuSpeed = Math.Min(330 + rally * 14, 520);
-        cpuY = Math.Clamp(cpuY + Math.Clamp(aim - cpuY, -cpuSpeed * dt, cpuSpeed * dt), 10, H - PaddleH - 10);
+        if (Two) cpuY = Math.Clamp(cpuY + ((down2 ? 1 : 0) - (up2 ? 1 : 0)) * 560 * dt, 10, H - PaddleH - 10);
+        else
+        {
+            // The computer tracks the ball only while it approaches, a little slower than the ball can get.
+            float aim = vx > 0 ? ballY - PaddleH / 2 + MathF.Sin(rally * 1.7f) * 22 : (H - PaddleH) / 2;
+            float cpuSpeed = Math.Min(330 + rally * 14, 520);
+            cpuY = Math.Clamp(cpuY + Math.Clamp(aim - cpuY, -cpuSpeed * dt, cpuSpeed * dt), 10, H - PaddleH - 10);
+        }
         if (serveDelay > 0) { serveDelay -= dt; return; }
         ballX += vx * dt; ballY += vy * dt;
         if (ballY < Ball / 2) { ballY = Ball / 2; vy = Math.Abs(vy); }
@@ -191,7 +304,8 @@ internal sealed class RallyGame : GameBase
         Say(g, cpuPoints.ToString(), 64, FontStyle.Bold, Color.FromArgb(60, Muted), 26, W / 2 - 40, W / 2 + 40, StringAlignment.Near);
         Say(g, rally > 1 ? $"rally {rally}" : "", 14, FontStyle.Regular, Muted, H - 34, W);
         using (var p = Theme.Round(new RectangleF(34, playerY, PaddleW, PaddleH), 6)) using (var b = new SolidBrush(Accent)) g.FillPath(b, p);
-        using (var p = Theme.Round(new RectangleF(W - 34 - PaddleW, cpuY, PaddleW, PaddleH), 6)) using (var b = new SolidBrush(Color.FromArgb(200, 206, 225))) g.FillPath(b, p);
+        using (var p = Theme.Round(new RectangleF(W - 34 - PaddleW, cpuY, PaddleW, PaddleH), 6)) using (var b = new SolidBrush(Two ? P2Color : Color.FromArgb(200, 206, 225))) g.FillPath(b, p);
+        if (Two) { Say(g, "P1", 13, FontStyle.Bold, Accent, H - 34, 100, 20, StringAlignment.Near); Say(g, "P2", 13, FontStyle.Bold, P2Color, H - 34, 100, W - 120, StringAlignment.Far); }
         Glow(g, new PointF(ballX, ballY), Ball / 2, Color.White);
     }
     public static void Preview(Graphics g, RectangleF r)
@@ -206,9 +320,11 @@ internal sealed class RallyGame : GameBase
 }
 
 // STACKFALL — falling-block puzzle: rotate and place pieces, fill rows to clear them; it speeds up each level.
+// Two players get a well each, side by side: clearing two or more rows at once pushes rubbish rows up the other
+// player's well, and the first to top out loses.
 internal sealed class StackfallGame : GameBase
 {
-    private const int Cols = 10, Rows = 20; private const float Cell = 28, BoardX = 24, BoardY = 24;
+    private const int Cols = 10, Rows = 20; private const float Cell = 28, BoardX = 24, BoardY = 24, Panel = 176;
     private static readonly bool[][,] Shapes =
     {
         new[,] { { false, false, false, false }, { true, true, true, true }, { false, false, false, false }, { false, false, false, false } },
@@ -220,83 +336,163 @@ internal sealed class StackfallGame : GameBase
         new[,] { { false, false, true }, { true, true, true }, { false, false, false } },
     };
     private static readonly Color[] Colors = { Accent, Amber, Violet, Mint, Pink, Color.FromArgb(90, 140, 255), Color.FromArgb(255, 132, 90) };
-    private readonly int[,] board = new int[Rows, Cols]; // 0 empty, else colour index + 1
-    private bool[,] piece = Shapes[0]; private int pieceKind, px, py, nextKind;
-    private readonly List<int> bag = new();
-    private float fall, lockTimer; private bool softDrop;
-    private int lines, level = 1;
-    private readonly List<(int Row, float Time)> flashes = new();
+    private const int Rubbish = 8; // colour index + 1 of rubbish rows
+
+    /// <summary>One player's well: its stack, falling piece and score.</summary>
+    private sealed class Well
+    {
+        private readonly StackfallGame game;
+        public readonly int[,] Board = new int[Rows, Cols]; // 0 empty, else colour index + 1
+        public bool[,] Piece = Shapes[0]; public int Kind, Px, Py, Next, Score, Lines, Level = 1, Incoming;
+        public bool SoftDrop, Out;
+        private readonly List<int> bag = new();
+        private float fall, lockTimer;
+        public readonly List<(int Row, float Time)> Flashes = new();
+        public Well(StackfallGame game) { this.game = game; Next = Draw(); Spawn(); }
+        private int Draw() { if (bag.Count == 0) bag.AddRange(Enumerable.Range(0, 7).OrderBy(_ => game.rng.Next())); int k = bag[0]; bag.RemoveAt(0); return k; }
+        private void Spawn()
+        {
+            Kind = Next; Next = Draw(); Piece = (bool[,])Shapes[Kind].Clone();
+            Px = (Cols - Piece.GetLength(1)) / 2; Py = Kind == 0 ? -1 : 0; fall = 0; lockTimer = 0;
+            if (!Fits(Piece, Px, Py)) Out = true;
+        }
+        public bool Fits(bool[,] shape, int x, int y)
+        {
+            for (int r = 0; r < shape.GetLength(0); r++) for (int c = 0; c < shape.GetLength(1); c++)
+            {
+                if (!shape[r, c]) continue;
+                int bx = x + c, by = y + r;
+                if (bx < 0 || bx >= Cols || by >= Rows || (by >= 0 && Board[by, bx] != 0)) return false;
+            }
+            return true;
+        }
+        private static bool[,] Rotate(bool[,] s)
+        {
+            int n = s.GetLength(0); var t = new bool[n, n];
+            for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) t[c, n - 1 - r] = s[r, c];
+            return t;
+        }
+        public void Key(Keys key, bool isDown)
+        {
+            if (Out) return;
+            if (key == Keys.Down) { SoftDrop = isDown; return; }
+            if (!isDown) return;
+            if (key == Keys.Left && Fits(Piece, Px - 1, Py)) { Px--; lockTimer = 0; }
+            else if (key == Keys.Right && Fits(Piece, Px + 1, Py)) { Px++; lockTimer = 0; }
+            else if (key is Keys.Up or Keys.X)
+            {
+                // Rotate, nudging sideways or up if the turn would hit a wall or the stack.
+                var turned = Rotate(Piece);
+                foreach (var (dx, dy) in new[] { (0, 0), (-1, 0), (1, 0), (-2, 0), (2, 0), (0, -1) })
+                    if (Fits(turned, Px + dx, Py + dy)) { Piece = turned; Px += dx; Py += dy; lockTimer = 0; break; }
+            }
+            else if (key == Keys.Space) { int d = 0; while (Fits(Piece, Px, Py + 1)) { Py++; d++; } Score += d * 2; Lock(); }
+        }
+        public void Step(float dt)
+        {
+            if (Out) return;
+            Flashes.RemoveAll(f => f.Time < (float)Environment.TickCount64 / 1000 - 0.25f);
+            float interval = SoftDrop ? 0.035f : Math.Max(0.06f, 0.8f - (Level - 1) * 0.07f);
+            if (!Fits(Piece, Px, Py + 1)) { lockTimer += dt; if (lockTimer > 0.45f) Lock(); return; }
+            fall += dt;
+            while (fall >= interval && Fits(Piece, Px, Py + 1)) { fall -= interval; Py++; if (SoftDrop) Score++; }
+        }
+        private void Lock()
+        {
+            for (int r = 0; r < Piece.GetLength(0); r++) for (int c = 0; c < Piece.GetLength(1); c++)
+                if (Piece[r, c] && Py + r >= 0) Board[Py + r, Px + c] = Kind + 1;
+            int cleared = 0;
+            for (int r = Rows - 1; r >= 0; r--)
+            {
+                bool full = true; for (int c = 0; c < Cols; c++) full &= Board[r, c] != 0;
+                if (!full) continue;
+                cleared++; Flashes.Add((r, (float)Environment.TickCount64 / 1000));
+                for (int y = r; y > 0; y--) for (int c = 0; c < Cols; c++) Board[y, c] = Board[y - 1, c];
+                for (int c = 0; c < Cols; c++) Board[0, c] = 0;
+                r++;
+            }
+            if (cleared > 0) { Score += new[] { 0, 100, 250, 450, 700 }[cleared] * Level; Lines += cleared; Level = 1 + Lines / 10; }
+            // Two or more rows at once send rubbish to the other well; clearing rows first cancels rubbish on its way here.
+            int send = cleared >= 2 ? (cleared == 4 ? 4 : cleared - 1) : 0, cancel = Math.Min(send, Incoming);
+            Incoming -= cancel; send -= cancel;
+            if (send > 0) game.SendRubbish(this, send);
+            if (cleared == 0 && Incoming > 0) RaiseRubbish();
+            Spawn();
+        }
+        /// <summary>Pushes the waiting rubbish rows up from the bottom, each with one gap.</summary>
+        private void RaiseRubbish()
+        {
+            int n = Math.Min(Incoming, Rows - 1), gap = game.rng.Next(Cols); Incoming = 0;
+            for (int y = 0; y < Rows - n; y++) for (int c = 0; c < Cols; c++) Board[y, c] = Board[y + n, c];
+            for (int y = Rows - n; y < Rows; y++) for (int c = 0; c < Cols; c++) Board[y, c] = c == gap ? 0 : Rubbish;
+        }
+        public void Render(Graphics g, float x0, Color label, string name, bool showBest, bool live)
+        {
+            using (var well = Theme.Round(new RectangleF(x0 - 4, BoardY - 4, Cols * Cell + 8, Rows * Cell + 8), 10)) using (var b = new SolidBrush(Color.FromArgb(14, 16, 26))) g.FillPath(b, well);
+            using (var grid = new Pen(Color.FromArgb(22, 255, 255, 255)))
+                for (int c = 1; c < Cols; c++) g.DrawLine(grid, x0 + c * Cell, BoardY, x0 + c * Cell, BoardY + Rows * Cell);
+            for (int r = 0; r < Rows; r++) for (int c = 0; c < Cols; c++)
+                if (Board[r, c] != 0) Block(g, x0 + c * Cell, BoardY + r * Cell, Cell, Board[r, c] == Rubbish ? Color.FromArgb(96, 102, 128) : Colors[Board[r, c] - 1]);
+            if (live && !Out)
+            {
+                int gy = Py; while (Fits(Piece, Px, gy + 1)) gy++;
+                for (int r = 0; r < Piece.GetLength(0); r++) for (int c = 0; c < Piece.GetLength(1); c++)
+                {
+                    if (!Piece[r, c]) continue;
+                    if (gy + r >= 0) using (var ghost = new Pen(Color.FromArgb(90, Colors[Kind]), 1.5f)) g.DrawRectangle(ghost, x0 + (Px + c) * Cell + 3, BoardY + (gy + r) * Cell + 3, Cell - 6, Cell - 6);
+                    if (Py + r >= 0) Block(g, x0 + (Px + c) * Cell, BoardY + (Py + r) * Cell, Cell, Colors[Kind]);
+                }
+            }
+            foreach (var (row, _) in Flashes) using (var f = new SolidBrush(Color.FromArgb(120, Color.White))) g.FillRectangle(f, x0, BoardY + row * Cell, Cols * Cell, Cell);
+            // Rubbish on its way: a red bar up the side of the well.
+            if (Incoming > 0) using (var warn = new SolidBrush(Color.FromArgb(220, Pink))) g.FillRectangle(warn, x0 - 4, BoardY + (Rows - Math.Min(Incoming, Rows)) * Cell, 4, Math.Min(Incoming, Rows) * Cell);
+            if (Out) { using (var dim = new SolidBrush(Color.FromArgb(150, 10, 12, 20))) g.FillRectangle(dim, x0, BoardY, Cols * Cell, Rows * Cell); Say(g, "Topped out", 22, FontStyle.Bold, Color.White, BoardY + Rows * Cell / 2 - 16, Cols * Cell, x0); }
+            float side = x0 + Cols * Cell + BoardX;
+            float y = BoardY;
+            if (name.Length > 0) { Say(g, name, 18, FontStyle.Bold, label, y - 2, Panel - 10, side, StringAlignment.Near); y += 34; }
+            Say(g, "NEXT", 13, FontStyle.Bold, Muted, y, Panel - 10, side, StringAlignment.Near);
+            var next = Shapes[Next]; float ns = 24;
+            for (int r = 0; r < next.GetLength(0); r++) for (int c = 0; c < next.GetLength(1); c++)
+                if (next[r, c]) Block(g, side + c * ns, y + 28 + r * ns, ns, Colors[Next]);
+            y += 150;
+            var stats = new List<(string, string)> { ("SCORE", Score.ToString("N0")), ("LEVEL", Level.ToString()), ("LINES", Lines.ToString()) };
+            if (showBest) stats.Add(("BEST", GameScores.Best(game.Title).ToString("N0")));
+            foreach (var (text, value) in stats)
+            {
+                Say(g, text, 13, FontStyle.Bold, Muted, y, Panel - 10, side, StringAlignment.Near);
+                Say(g, value, 26, FontStyle.Bold, Color.White, y + 18, Panel - 10, side, StringAlignment.Near); y += 70;
+            }
+        }
+    }
+
+    private readonly List<Well> wells = new();
     public override string Title => "Stackfall";
-    protected override SizeF Logical => new(BoardX * 2 + Cols * Cell + 200, BoardY * 2 + Rows * Cell);
-    protected override string ScoreLine => $"Score {score:N0}   ·   Lines {lines}   ·   Best {GameScores.Best(Title):N0}";
+    protected override string TwoPlayerMode => "versus";
+    protected override bool RepeatSideways => true;
+    protected override Keys PadKey(Pad button) => button switch
+    {
+        Pad.Up or Pad.A or Pad.B => Keys.X, Pad.X or Pad.Y => Keys.Space, Pad.Down => Keys.Down, Pad.Left => Keys.Left, Pad.Right => Keys.Right, _ => Keys.None,
+    };
+    private static float WellWidth => BoardX + Cols * Cell + BoardX + Panel;
+    protected override SizeF Logical => new(BoardX + WellWidth * Math.Max(1, wells.Count), BoardY * 2 + Rows * Cell);
+    protected override string OverTitle => !Two ? "Game over" : wells[0].Out && wells[1].Out ? "Draw" : wells[0].Out ? "Player 2 wins!" : "Player 1 wins!";
+    protected override string ScoreLine => Two
+        ? $"Player 1  {wells[0].Score:N0}   ·   Player 2  {wells[1].Score:N0}"
+        : $"Score {score:N0}   ·   Lines {wells[0].Lines}   ·   Best {GameScores.Best(Title):N0}";
     public StackfallGame() { Restart(); }
-    private int Draw() { if (bag.Count == 0) bag.AddRange(Enumerable.Range(0, 7).OrderBy(_ => rng.Next())); int k = bag[0]; bag.RemoveAt(0); return k; }
     protected override void Restart()
     {
-        Array.Clear(board); bag.Clear(); lines = 0; level = 1; flashes.Clear();
-        nextKind = Draw(); Spawn();
+        wells.Clear();
+        for (int i = 0; i < players; i++) wells.Add(new Well(this));
     }
-    private void Spawn()
-    {
-        pieceKind = nextKind; nextKind = Draw(); piece = (bool[,])Shapes[pieceKind].Clone();
-        px = (Cols - piece.GetLength(1)) / 2; py = pieceKind == 0 ? -1 : 0; fall = 0; lockTimer = 0;
-        if (!Fits(piece, px, py)) EndGame();
-    }
-    private bool Fits(bool[,] shape, int x, int y)
-    {
-        for (int r = 0; r < shape.GetLength(0); r++) for (int c = 0; c < shape.GetLength(1); c++)
-        {
-            if (!shape[r, c]) continue;
-            int bx = x + c, by = y + r;
-            if (bx < 0 || bx >= Cols || by >= Rows || (by >= 0 && board[by, bx] != 0)) return false;
-        }
-        return true;
-    }
-    private static bool[,] Rotate(bool[,] s)
-    {
-        int n = s.GetLength(0); var t = new bool[n, n];
-        for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) t[c, n - 1 - r] = s[r, c];
-        return t;
-    }
-    protected override void Key(Keys key, bool isDown)
-    {
-        if (key == Keys.Down) { softDrop = isDown; return; }
-        if (!isDown) return;
-        if (key == Keys.Left && Fits(piece, px - 1, py)) { px--; lockTimer = 0; }
-        else if (key == Keys.Right && Fits(piece, px + 1, py)) { px++; lockTimer = 0; }
-        else if (key is Keys.Up or Keys.X)
-        {
-            // Rotate, nudging sideways or up if the turn would hit a wall or the stack.
-            var turned = Rotate(piece);
-            foreach (var (dx, dy) in new[] { (0, 0), (-1, 0), (1, 0), (-2, 0), (2, 0), (0, -1) })
-                if (Fits(turned, px + dx, py + dy)) { piece = turned; px += dx; py += dy; lockTimer = 0; break; }
-        }
-        else if (key == Keys.Space) { int d = 0; while (Fits(piece, px, py + 1)) { py++; d++; } score += d * 2; Lock(); }
-    }
+    private void SendRubbish(Well from, int rows) { foreach (var w in wells) if (w != from) w.Incoming += rows; }
+    protected override void Key(Keys key, bool isDown) { if (wells.Count > 0) wells[0].Key(key, isDown); }
+    protected override void Key2(Keys key, bool isDown) { if (wells.Count > 1) wells[1].Key(key, isDown); }
     protected override void Step(float dt)
     {
-        flashes.RemoveAll(f => f.Time < (float)Environment.TickCount64 / 1000 - 0.25f);
-        float interval = softDrop ? 0.035f : Math.Max(0.06f, 0.8f - (level - 1) * 0.07f);
-        if (!Fits(piece, px, py + 1)) { lockTimer += dt; if (lockTimer > 0.45f) Lock(); return; }
-        fall += dt;
-        while (fall >= interval && Fits(piece, px, py + 1)) { fall -= interval; py++; if (softDrop) score++; }
-    }
-    private void Lock()
-    {
-        for (int r = 0; r < piece.GetLength(0); r++) for (int c = 0; c < piece.GetLength(1); c++)
-            if (piece[r, c] && py + r >= 0) board[py + r, px + c] = pieceKind + 1;
-        int cleared = 0;
-        for (int r = Rows - 1; r >= 0; r--)
-        {
-            bool full = true; for (int c = 0; c < Cols; c++) full &= board[r, c] != 0;
-            if (!full) continue;
-            cleared++; flashes.Add((r, (float)Environment.TickCount64 / 1000));
-            for (int y = r; y > 0; y--) for (int c = 0; c < Cols; c++) board[y, c] = board[y - 1, c];
-            for (int c = 0; c < Cols; c++) board[0, c] = 0;
-            r++;
-        }
-        if (cleared > 0) { score += new[] { 0, 100, 250, 450, 700 }[cleared] * level; lines += cleared; level = 1 + lines / 10; }
-        Spawn();
+        foreach (var w in wells) w.Step(dt);
+        score = wells[0].Score;
+        if (wells.Any(w => w.Out)) EndGame();
     }
     private static void Block(Graphics g, float x, float y, float size, Color color, int alpha = 255)
     {
@@ -307,33 +503,9 @@ internal sealed class StackfallGame : GameBase
     }
     protected override void Render(Graphics g)
     {
-        using (var well = Theme.Round(new RectangleF(BoardX - 4, BoardY - 4, Cols * Cell + 8, Rows * Cell + 8), 10)) using (var b = new SolidBrush(Color.FromArgb(14, 16, 26))) g.FillPath(b, well);
-        using (var grid = new Pen(Color.FromArgb(22, 255, 255, 255)))
-            for (int c = 1; c < Cols; c++) g.DrawLine(grid, BoardX + c * Cell, BoardY, BoardX + c * Cell, BoardY + Rows * Cell);
-        for (int r = 0; r < Rows; r++) for (int c = 0; c < Cols; c++)
-            if (board[r, c] != 0) Block(g, BoardX + c * Cell, BoardY + r * Cell, Cell, Colors[board[r, c] - 1]);
-        if (phase != Phase.Over)
-        {
-            int gy = py; while (Fits(piece, px, gy + 1)) gy++;
-            for (int r = 0; r < piece.GetLength(0); r++) for (int c = 0; c < piece.GetLength(1); c++)
-            {
-                if (!piece[r, c]) continue;
-                if (gy + r >= 0) using (var ghost = new Pen(Color.FromArgb(90, Colors[pieceKind]), 1.5f)) g.DrawRectangle(ghost, BoardX + (px + c) * Cell + 3, BoardY + (gy + r) * Cell + 3, Cell - 6, Cell - 6);
-                if (py + r >= 0) Block(g, BoardX + (px + c) * Cell, BoardY + (py + r) * Cell, Cell, Colors[pieceKind]);
-            }
-        }
-        foreach (var (row, _) in flashes) using (var f = new SolidBrush(Color.FromArgb(120, Color.White))) g.FillRectangle(f, BoardX, BoardY + row * Cell, Cols * Cell, Cell);
-        float side = BoardX * 2 + Cols * Cell;
-        Say(g, "NEXT", 13, FontStyle.Bold, Muted, BoardY, 180, side, StringAlignment.Near);
-        var next = Shapes[nextKind]; float ns = 24;
-        for (int r = 0; r < next.GetLength(0); r++) for (int c = 0; c < next.GetLength(1); c++)
-            if (next[r, c]) Block(g, side + c * ns, BoardY + 28 + r * ns, ns, Colors[nextKind]);
-        float y = BoardY + 150;
-        foreach (var (label, value) in new[] { ("SCORE", score.ToString("N0")), ("LEVEL", level.ToString()), ("LINES", lines.ToString()), ("BEST", GameScores.Best(Title).ToString("N0")) })
-        {
-            Say(g, label, 13, FontStyle.Bold, Muted, y, 180, side, StringAlignment.Near);
-            Say(g, value, 26, FontStyle.Bold, Color.White, y + 18, 180, side, StringAlignment.Near); y += 70;
-        }
+        // Until a second player's well exists (they join on the start screen), show the one well.
+        for (int i = 0; i < wells.Count; i++)
+            wells[i].Render(g, BoardX + i * WellWidth, i == 0 ? Accent : P2Color, wells.Count > 1 ? $"Player {i + 1}" : "", wells.Count == 1, phase != Phase.Over);
     }
     public static void Preview(Graphics g, RectangleF r)
     {
@@ -346,62 +518,89 @@ internal sealed class StackfallGame : GameBase
 }
 
 // SIGNAL ORBIT — circle the broadcast tower and hop between three rings: catch signals, dodge static.
-// It keeps getting faster; each signal caught in a row is worth more.
+// It keeps getting faster; each signal caught in a row is worth more. Two players orbit together from opposite
+// sides and share the score; static knocks out whoever touches it, and the game ends when both are out.
 internal sealed class SignalOrbitGame : GameBase
 {
     private const float W = 760, H = 600, Cx = W / 2, Cy = H / 2 + 10;
     private static readonly float[] Rings = { 95, 165, 235 };
     private sealed class Thing { public int Ring; public float Angle, Age, Life; public bool Static; }
+    private sealed class Orbiter { public int Ring = 1; public float Angle, Radius = Rings[1]; public bool Out; public readonly Queue<PointF> Trail = new(); public Color Color; }
     private readonly List<Thing> things = new();
-    private readonly Queue<PointF> trail = new();
-    private int ring = 1, streak;
-    private float angle, radius = Rings[1], speed, spawn, elapsed, pulse;
+    private readonly List<Orbiter> orbiters = new();
+    private int streak;
+    private float speed, spawn, elapsed, pulse;
     private string popup = ""; private float popupTime;
     public override string Title => "Signal Orbit";
     protected override SizeF Logical => new(W, H);
     protected override string OverTitle => "Signal lost";
+    protected override Keys PadKey(Pad button) => button switch
+    {
+        Pad.Up or Pad.Right or Pad.A => Keys.Up, Pad.Down or Pad.Left or Pad.B => Keys.Down, _ => Keys.None,
+    };
     public SignalOrbitGame() { Restart(); }
     protected override void Restart()
     {
-        things.Clear(); trail.Clear(); ring = 1; radius = Rings[1]; angle = -MathF.PI / 2; streak = 0;
+        things.Clear(); orbiters.Clear(); streak = 0;
+        for (int i = 0; i < players; i++) orbiters.Add(new Orbiter { Angle = -MathF.PI / 2 + i * MathF.PI, Color = i == 0 ? Color.White : P2Color });
         speed = 1.25f; spawn = 0.4f; elapsed = 0; popup = "";
     }
-    protected override void Key(Keys key, bool isDown)
+    private static void Hop(Orbiter? o, Keys key, bool isDown)
     {
-        if (!isDown) return;
-        if (key is Keys.Up or Keys.Right or Keys.W) ring = Math.Min(2, ring + 1);
-        if (key is Keys.Down or Keys.Left or Keys.S) ring = Math.Max(0, ring - 1);
+        if (!isDown || o == null || o.Out) return;
+        if (key is Keys.Up or Keys.Right or Keys.W) o.Ring = Math.Min(2, o.Ring + 1);
+        if (key is Keys.Down or Keys.Left or Keys.S) o.Ring = Math.Max(0, o.Ring - 1);
     }
-    private PointF At(float r, float a) => new(Cx + r * MathF.Cos(a), Cy + r * MathF.Sin(a));
+    protected override void Key(Keys key, bool isDown) => Hop(orbiters.ElementAtOrDefault(0), key, isDown);
+    protected override void Key2(Keys key, bool isDown) => Hop(orbiters.ElementAtOrDefault(1), key, isDown);
+    private static PointF At(float r, float a) => new(Cx + r * MathF.Cos(a), Cy + r * MathF.Sin(a));
     protected override void Step(float dt)
     {
         elapsed += dt; pulse += dt; popupTime -= dt;
         speed = 1.25f + elapsed * 0.018f;
-        angle += speed * dt * (165f / radius) * 0.95f; // similar ground speed on every ring
-        radius += (Rings[ring] - radius) * Math.Min(1, dt * 14);
-        trail.Enqueue(At(radius, angle)); while (trail.Count > 16) trail.Dequeue();
-        spawn -= dt;
-        if (spawn <= 0)
+        foreach (var o in orbiters)
         {
-            // Spawn ahead of the player, never right on top of them; static becomes more common over time.
-            bool isStatic = rng.NextDouble() < Math.Min(0.62, 0.35 + elapsed * 0.006);
-            things.Add(new Thing { Ring = rng.Next(3), Angle = angle + 1.3f + (float)rng.NextDouble() * 3.6f, Life = isStatic ? 7 : 5.5f, Static = isStatic });
-            spawn = Math.Max(0.28f, 0.95f - elapsed * 0.012f) * (0.7f + (float)rng.NextDouble() * 0.6f);
+            if (o.Out) { if (o.Trail.Count > 0) o.Trail.Dequeue(); continue; }
+            o.Angle += speed * dt * (165f / o.Radius) * 0.95f; // similar ground speed on every ring
+            o.Radius += (Rings[o.Ring] - o.Radius) * Math.Min(1, dt * 14);
+            o.Trail.Enqueue(At(o.Radius, o.Angle)); while (o.Trail.Count > 16) o.Trail.Dequeue();
         }
-        var me = At(radius, angle);
+        var live = orbiters.Where(o => !o.Out).ToList();
+        spawn -= dt;
+        if (spawn <= 0 && live.Count > 0)
+        {
+            // Spawn ahead of a player, never right on top of them; static becomes more common over time.
+            var ahead = live[rng.Next(live.Count)];
+            bool isStatic = rng.NextDouble() < Math.Min(0.62, 0.35 + elapsed * 0.006);
+            things.Add(new Thing { Ring = rng.Next(3), Angle = ahead.Angle + 1.3f + (float)rng.NextDouble() * (live.Count > 1 ? 1.4f : 3.6f), Life = isStatic ? 7 : 5.5f, Static = isStatic });
+            spawn = Math.Max(0.28f, 0.95f - elapsed * 0.012f) * (0.7f + (float)rng.NextDouble() * 0.6f) / (live.Count > 1 ? 1.25f : 1);
+        }
         for (int i = things.Count - 1; i >= 0; i--)
         {
             var t = things[i]; t.Age += dt;
             if (t.Static) t.Angle -= 0.25f * speed * dt;
             var p = At(Rings[t.Ring], t.Angle);
-            float dx = p.X - me.X, dy = p.Y - me.Y;
-            if (dx * dx + dy * dy < (t.Static ? 15 * 15 : 19 * 19) && t.Age > 0.3f)
+            bool gone = false;
+            foreach (var o in live)
             {
-                if (t.Static) { score += (int)elapsed; EndGame(); return; }
-                streak++; int gain = 10 * Math.Min(streak, 5); score += gain;
-                popup = streak > 1 ? $"+{gain}  ×{Math.Min(streak, 5)}" : $"+{gain}"; popupTime = 0.8f;
-                things.RemoveAt(i); continue;
+                if (o.Out) continue;
+                var me = At(o.Radius, o.Angle);
+                float dx = p.X - me.X, dy = p.Y - me.Y;
+                if (dx * dx + dy * dy >= (t.Static ? 15 * 15 : 19 * 19) || t.Age <= 0.3f) continue;
+                if (t.Static)
+                {
+                    o.Out = true;
+                    if (orbiters.All(x => x.Out)) { score += (int)elapsed; EndGame(); return; }
+                    popup = $"Player {orbiters.IndexOf(o) + 1} is out"; popupTime = 1.2f;
+                }
+                else
+                {
+                    streak++; int gain = 10 * Math.Min(streak, 5); score += gain;
+                    popup = streak > 1 ? $"+{gain}  ×{Math.Min(streak, 5)}" : $"+{gain}"; popupTime = 0.8f;
+                }
+                things.RemoveAt(i); gone = true; break;
             }
+            if (gone) continue;
             if (t.Age > t.Life) { if (!t.Static) streak = 0; things.RemoveAt(i); }
         }
     }
@@ -409,7 +608,11 @@ internal sealed class SignalOrbitGame : GameBase
     {
         for (int i = 0; i < 3; i++) { float r = 24 + ((pulse * 40 + i * 30) % 90); using var wave = new Pen(Color.FromArgb((int)Math.Max(0, 70 - r * 0.75f), Accent), 2); g.DrawEllipse(wave, Cx - r, Cy - r, r * 2, r * 2); }
         Glow(g, new PointF(Cx, Cy), 10, Accent);
-        foreach (float r in Rings) using (var pen = new Pen(Color.FromArgb(r == Rings[ring] ? 80 : 34, 140, 146, 172), r == Rings[ring] ? 2 : 1.2f)) g.DrawEllipse(pen, Cx - r, Cy - r, r * 2, r * 2);
+        foreach (float r in Rings)
+        {
+            bool mine = orbiters.Any(o => !o.Out && Rings[o.Ring] == r);
+            using var pen = new Pen(Color.FromArgb(mine ? 80 : 34, 140, 146, 172), mine ? 2 : 1.2f); g.DrawEllipse(pen, Cx - r, Cy - r, r * 2, r * 2);
+        }
         foreach (var t in things)
         {
             var p = At(Rings[t.Ring], t.Angle); float fade = Math.Clamp(Math.Min(t.Age / 0.3f, (t.Life - t.Age) / 0.6f), 0, 1);
@@ -420,12 +623,16 @@ internal sealed class SignalOrbitGame : GameBase
             }
             else Glow(g, p, 6 + MathF.Sin(t.Age * 8) * 1.2f, Color.FromArgb((int)(255 * fade), Mint));
         }
-        int n = 0; foreach (var p in trail) { n++; using var b = new SolidBrush(Color.FromArgb(n * 9, Accent)); float s = 2 + n * 0.45f; g.FillEllipse(b, p.X - s, p.Y - s, s * 2, s * 2); }
-        Glow(g, At(radius, angle), 8, Color.White);
+        foreach (var o in orbiters)
+        {
+            var tint = o.Color == Color.White ? Accent : o.Color;
+            int n = 0; foreach (var p in o.Trail) { n++; using var b = new SolidBrush(Color.FromArgb(n * 9, tint)); float s = 2 + n * 0.45f; g.FillEllipse(b, p.X - s, p.Y - s, s * 2, s * 2); }
+            if (!o.Out) Glow(g, At(o.Radius, o.Angle), 8, o.Color);
+        }
         Say(g, score.ToString("N0"), 34, FontStyle.Bold, Color.White, 16, W - 32, 0, StringAlignment.Far);
         Say(g, streak > 1 ? $"streak ×{Math.Min(streak, 5)}" : "", 14, FontStyle.Regular, Mint, 60, W - 32, 0, StringAlignment.Far);
-        Say(g, $"Best {GameScores.Best(Title):N0}", 14, FontStyle.Regular, Muted, 22, 300, 28, StringAlignment.Near);
-        if (popupTime > 0) Say(g, popup, 18, FontStyle.Bold, Color.FromArgb((int)(255 * Math.Min(1, popupTime * 2)), Mint), Cy - 70 - (0.8f - popupTime) * 30, W);
+        Say(g, Two ? "2 players" : $"Best {GameScores.Best(Title):N0}", 14, FontStyle.Regular, Muted, 22, 300, 28, StringAlignment.Near);
+        if (popupTime > 0) Say(g, popup, 18, FontStyle.Bold, Color.FromArgb((int)(255 * Math.Min(1, popupTime * 2)), popup.StartsWith("Player") ? P2Color : Mint), Cy - 70 - (0.8f - popupTime) * 30, W);
     }
     public static void Preview(Graphics g, RectangleF r)
     {
@@ -440,37 +647,59 @@ internal sealed class SignalOrbitGame : GameBase
 }
 
 // COIL — steer a growing line of light to eat signals; golden bonuses are worth more the sooner you reach them.
+// Two players each steer a line on the same board: running into a wall, yourself or the other line ends it, and the
+// last line still going wins.
 internal sealed class CoilGame : GameBase
 {
     private const int Cols = 28, Rows = 18; private const float Cell = 28, BoardTop = 52;
-    private readonly LinkedList<Point> body = new(); // head first
-    private readonly Queue<Point> turns = new();
-    private Point dir = new(1, 0), food = new(-1, -1), bonus = new(-1, -1);
+    private sealed class Snake
+    {
+        public readonly LinkedList<Point> Body = new(); // head first
+        public readonly Queue<Point> Turns = new();
+        public Point Dir; public int Score; public bool Out;
+        public Color Head, Tail;
+        public void Turn(Keys key)
+        {
+            Point next = key switch { Keys.Up or Keys.W => new(0, -1), Keys.Down or Keys.S => new(0, 1), Keys.Left or Keys.A => new(-1, 0), Keys.Right or Keys.D => new(1, 0), _ => Point.Empty };
+            if (Out || next == Point.Empty || Turns.Count >= 3) return;
+            var last = Turns.Count > 0 ? Turns.Last() : Dir;
+            if (next != last && (next.X != -last.X || next.Y != -last.Y)) Turns.Enqueue(next);
+        }
+    }
+    private readonly List<Snake> snakes = new();
+    private Point food = new(-1, -1), bonus = new(-1, -1);
     private bool bonusOn; private float bonusLeft, stepTimer, pulse; private int eaten;
     public override string Title => "Coil";
+    protected override string TwoPlayerMode => "versus";
     protected override SizeF Logical => new(Cols * Cell, BoardTop + Rows * Cell);
-    protected override string ScoreLine => $"Score {score:N0}   ·   Length {body.Count}   ·   Best {GameScores.Best(Title):N0}";
+    protected override string OverTitle => !Two ? "Game over" : snakes.All(s => s.Out) ? "Draw" : snakes[0].Out ? "Player 2 wins!" : "Player 1 wins!";
+    protected override string ScoreLine => Two
+        ? $"Player 1  {snakes[0].Score:N0}   ·   Player 2  {snakes[1].Score:N0}"
+        : $"Score {score:N0}   ·   Length {snakes[0].Body.Count}   ·   Best {GameScores.Best(Title):N0}";
     public CoilGame() { Restart(); }
     protected override void Restart()
     {
-        body.Clear(); turns.Clear(); dir = new(1, 0); eaten = 0; bonusOn = false; stepTimer = 0; bonus = new(-1, -1);
-        for (int i = 0; i < 4; i++) body.AddLast(new Point(8 - i, Rows / 2));
+        snakes.Clear(); eaten = 0; bonusOn = false; stepTimer = 0; bonus = new(-1, -1); food = new(-1, -1);
+        var one = new Snake { Dir = new(1, 0), Head = Accent, Tail = Violet };
+        int row1 = Two ? Rows / 2 - 3 : Rows / 2;
+        for (int i = 0; i < 4; i++) one.Body.AddLast(new Point(8 - i, row1));
+        snakes.Add(one);
+        if (Two)
+        {
+            var two = new Snake { Dir = new(-1, 0), Head = P2Color, Tail = Amber };
+            for (int i = 0; i < 4; i++) two.Body.AddLast(new Point(Cols - 9 + i, Rows / 2 + 3));
+            snakes.Add(two);
+        }
         food = FreeCell();
     }
     private Point FreeCell()
     {
-        var used = new HashSet<Point>(body) { food, bonus };
+        var used = new HashSet<Point>(snakes.SelectMany(s => s.Body)) { food, bonus };
         for (int tries = 0; tries < 5000; tries++) { var p = new Point(rng.Next(Cols), rng.Next(Rows)); if (!used.Contains(p)) return p; }
         return new(-1, -1);
     }
-    protected override void Key(Keys key, bool isDown)
-    {
-        if (!isDown) return;
-        Point next = key switch { Keys.Up or Keys.W => new(0, -1), Keys.Down or Keys.S => new(0, 1), Keys.Left or Keys.A => new(-1, 0), Keys.Right or Keys.D => new(1, 0), _ => Point.Empty };
-        if (next == Point.Empty || turns.Count >= 3) return;
-        var last = turns.Count > 0 ? turns.Last() : dir;
-        if (next != last && (next.X != -last.X || next.Y != -last.Y)) turns.Enqueue(next);
-    }
+    protected override void Key(Keys key, bool isDown) { if (isDown && snakes.Count > 0) snakes[0].Turn(key); }
+    protected override void Key2(Keys key, bool isDown) { if (isDown && snakes.Count > 1) snakes[1].Turn(key); }
     protected override void Step(float dt)
     {
         pulse += dt;
@@ -481,27 +710,50 @@ internal sealed class CoilGame : GameBase
     }
     private void Advance()
     {
-        if (turns.Count > 0) dir = turns.Dequeue();
-        var head = body.First!.Value; var next = new Point(head.X + dir.X, head.Y + dir.Y);
-        bool grow = next == food || (bonusOn && next == bonus);
-        if (next.X < 0 || next.Y < 0 || next.X >= Cols || next.Y >= Rows || body.Take(body.Count - (grow ? 0 : 1)).Contains(next)) { EndGame(); return; }
-        body.AddFirst(next);
-        if (next == food)
+        // Every line moves at once: work out where each head goes, then who runs into what.
+        var moves = new List<(Snake S, Point Next, bool Grow)>();
+        foreach (var s in snakes)
         {
-            score += 10; eaten++; food = FreeCell();
-            if (eaten % 5 == 0) { bonusOn = true; bonusLeft = 6; bonus = FreeCell(); }
+            if (s.Out) continue;
+            if (s.Turns.Count > 0) s.Dir = s.Turns.Dequeue();
+            var head = s.Body.First!.Value; var next = new Point(head.X + s.Dir.X, head.Y + s.Dir.Y);
+            moves.Add((s, next, next == food || (bonusOn && next == bonus)));
         }
-        else if (bonusOn && next == bonus) { score += 50 + (int)(bonusLeft * 10); bonusOn = false; bonus = new(-1, -1); }
-        else body.RemoveLast();
+        var blocked = new HashSet<Point>();
+        foreach (var s in snakes) blocked.UnionWith(s.Body.Take(s.Body.Count - (moves.Any(m => m.S == s && !m.Grow) ? 1 : 0)));
+        foreach (var (s, next, _) in moves)
+            if (next.X < 0 || next.Y < 0 || next.X >= Cols || next.Y >= Rows || blocked.Contains(next) || moves.Any(m => m.S != s && m.Next == next)) s.Out = true;
+        if (moves.Any(m => m.S.Out)) { EndGame(); return; }
+        foreach (var (s, next, _) in moves)
+        {
+            s.Body.AddFirst(next);
+            if (next == food)
+            {
+                s.Score += 10; eaten++; food = FreeCell();
+                if (eaten % 5 == 0) { bonusOn = true; bonusLeft = 6; bonus = FreeCell(); }
+            }
+            else if (bonusOn && next == bonus) { s.Score += 50 + (int)(bonusLeft * 10); bonusOn = false; bonus = new(-1, -1); }
+            else s.Body.RemoveLast();
+        }
+        score = snakes[0].Score;
     }
-    private static Color Blend(float f) => Color.FromArgb((int)(Accent.R + (Violet.R - Accent.R) * f), (int)(Accent.G + (Violet.G - Accent.G) * f), (int)(Accent.B + (Violet.B - Accent.B) * f));
+    private static Color Blend(Color a, Color b, float f) => Color.FromArgb((int)(a.R + (b.R - a.R) * f), (int)(a.G + (b.G - a.G) * f), (int)(a.B + (b.B - a.B) * f));
+    private static Color Blend(float f) => Blend(Accent, Violet, f);
     protected override void Render(Graphics g)
     {
         using (var dot = new SolidBrush(Color.FromArgb(18, 255, 255, 255)))
             for (int x = 0; x < Cols; x++) for (int y = 0; y < Rows; y++) g.FillEllipse(dot, x * Cell + Cell / 2 - 1.5f, BoardTop + y * Cell + Cell / 2 - 1.5f, 3, 3);
         using (var edge = new Pen(Color.FromArgb(50, Accent), 1.5f)) g.DrawRectangle(edge, 1, BoardTop, Cols * Cell - 2, Rows * Cell - 1);
-        Say(g, score.ToString("N0"), 28, FontStyle.Bold, Color.White, 8, 300, 16, StringAlignment.Near);
-        Say(g, $"Best {GameScores.Best(Title):N0}", 14, FontStyle.Regular, Muted, 18, Cols * Cell - 16, 0, StringAlignment.Far);
+        if (snakes.Count > 1)
+        {
+            Say(g, $"P1  {snakes[0].Score:N0}", 24, FontStyle.Bold, Accent, 10, 300, 16, StringAlignment.Near);
+            Say(g, $"P2  {snakes[1].Score:N0}", 24, FontStyle.Bold, P2Color, 10, Cols * Cell - 16, 0, StringAlignment.Far);
+        }
+        else
+        {
+            Say(g, score.ToString("N0"), 28, FontStyle.Bold, Color.White, 8, 300, 16, StringAlignment.Near);
+            Say(g, $"Best {GameScores.Best(Title):N0}", 14, FontStyle.Regular, Muted, 18, Cols * Cell - 16, 0, StringAlignment.Far);
+        }
         if (food.X >= 0) Glow(g, new PointF(food.X * Cell + Cell / 2, BoardTop + food.Y * Cell + Cell / 2), 6 + MathF.Sin(pulse * 6) * 1.2f, Mint);
         if (bonusOn && bonus.X >= 0)
         {
@@ -509,18 +761,23 @@ internal sealed class CoilGame : GameBase
             Glow(g, c, 8, Amber);
             using var ring = new Pen(Color.FromArgb(200, Amber), 2); g.DrawArc(ring, c.X - 13, c.Y - 13, 26, 26, -90, 360 * bonusLeft / 6);
         }
-        int i = 0, n = body.Count;
-        foreach (var p in body)
+        foreach (var s in snakes)
         {
-            float inset = i == 0 ? 1.5f : 3;
-            using (var path = Theme.Round(new RectangleF(p.X * Cell + inset, BoardTop + p.Y * Cell + inset, Cell - inset * 2, Cell - inset * 2), 7)) using (var b = new SolidBrush(Blend(n <= 1 ? 0 : (float)i / (n - 1)))) g.FillPath(b, path);
-            if (i == 0)
+            int i = 0, n = s.Body.Count;
+            foreach (var p in s.Body)
             {
-                using var eye = new SolidBrush(Color.FromArgb(20, 23, 35));
-                float cx = p.X * Cell + Cell / 2 + dir.X * 5, cy = BoardTop + p.Y * Cell + Cell / 2 + dir.Y * 5;
-                g.FillEllipse(eye, cx - 2.5f + dir.Y * 5, cy - 2.5f + dir.X * 5, 5, 5); g.FillEllipse(eye, cx - 2.5f - dir.Y * 5, cy - 2.5f - dir.X * 5, 5, 5);
+                float inset = i == 0 ? 1.5f : 3;
+                var color = Blend(s.Head, s.Tail, n <= 1 ? 0 : (float)i / (n - 1));
+                if (s.Out) color = Color.FromArgb(110, color);
+                using (var path = Theme.Round(new RectangleF(p.X * Cell + inset, BoardTop + p.Y * Cell + inset, Cell - inset * 2, Cell - inset * 2), 7)) using (var b = new SolidBrush(color)) g.FillPath(b, path);
+                if (i == 0)
+                {
+                    using var eye = new SolidBrush(Color.FromArgb(20, 23, 35));
+                    float cx = p.X * Cell + Cell / 2 + s.Dir.X * 5, cy = BoardTop + p.Y * Cell + Cell / 2 + s.Dir.Y * 5;
+                    g.FillEllipse(eye, cx - 2.5f + s.Dir.Y * 5, cy - 2.5f + s.Dir.X * 5, 5, 5); g.FillEllipse(eye, cx - 2.5f - s.Dir.Y * 5, cy - 2.5f - s.Dir.X * 5, 5, 5);
+                }
+                i++;
             }
-            i++;
         }
     }
     public static void Preview(Graphics g, RectangleF r)
@@ -537,6 +794,7 @@ internal sealed class CoilGame : GameBase
 }
 
 // SHATTER — brick breaker: keep the ball in play, clear every brick, and catch falling power-ups.
+// Two players each have a paddle on the same line and keep the ball up together; whoever let it fall serves next.
 internal sealed class ShatterGame : GameBase
 {
     private const float W = 800, H = 600, PaddleY = 556, PaddleH = 14, R = 8, BrickTop = 82, BrickH = 24, Side = 20;
@@ -544,18 +802,30 @@ internal sealed class ShatterGame : GameBase
     private static readonly Color[] RowColors = { Pink, Amber, Mint, Accent, Violet, Color.FromArgb(90, 140, 255) };
     private sealed class Drop { public float X, Y; public bool Wide; }
     private sealed class Spark { public float X, Y, VX, VY, Life; public Color C; }
+    private sealed class Paddle { public float X, Width = 110, WideLeft; public bool Left, Right; public Color Color; }
     private readonly int[,] bricks = new int[BRows, BCols];
     private readonly List<Drop> drops = new(); private readonly List<Spark> sparks = new();
-    private float paddleX = W / 2, paddleW = 110, wideLeft, bx, by, vx, vy;
-    private bool stuck = true, left, right;
-    private int lives, level;
+    private readonly List<Paddle> paddles = new();
+    private float bx, by, vx, vy;
+    private bool stuck = true;
+    private int lives, level, server; // server: whose paddle holds the ball before a launch
     private static float BrickW => (W - Side * 2) / BCols;
     public override string Title => "Shatter";
     protected override SizeF Logical => new(W, H);
     protected override string OverTitle => "Out of balls";
-    protected override string ScoreLine => $"Score {score:N0}   ·   Level {level}   ·   Best {GameScores.Best(Title):N0}";
+    protected override string ScoreLine => Two ? $"Score {score:N0}   ·   Level {level}" : $"Score {score:N0}   ·   Level {level}   ·   Best {GameScores.Best(Title):N0}";
+    protected override Keys PadKey(Pad button) => button switch
+    {
+        Pad.Left => Keys.Left, Pad.Right => Keys.Right, Pad.A or Pad.B or Pad.Up => Keys.Space, _ => Keys.None,
+    };
     public ShatterGame() { Restart(); }
-    protected override void Restart() { lives = 3; level = 1; paddleW = 110; wideLeft = 0; left = right = false; drops.Clear(); sparks.Clear(); BuildLevel(); ResetBall(); }
+    protected override void Restart()
+    {
+        lives = 3; level = 1; server = 0; drops.Clear(); sparks.Clear(); paddles.Clear();
+        if (Two) { paddles.Add(new Paddle { X = W * 0.33f, Color = Accent }); paddles.Add(new Paddle { X = W * 0.67f, Color = P2Color }); }
+        else paddles.Add(new Paddle { X = W / 2, Color = Accent });
+        BuildLevel(); ResetBall();
+    }
     private void BuildLevel()
     {
         int tough = Math.Min(BRows, level - 1), count = 0;
@@ -566,39 +836,46 @@ internal sealed class ShatterGame : GameBase
         }
         if (count == 0) bricks[BRows - 1, BCols / 2] = 1;
     }
-    private void ResetBall() { stuck = true; bx = paddleX; by = PaddleY - R - 1; }
+    private void ResetBall() { stuck = true; server = Math.Min(server, paddles.Count - 1); bx = paddles[server].X; by = PaddleY - R - 1; }
     private float Speed => 400 + (level - 1) * 35;
-    private void Launch()
+    private void Launch(int player)
     {
-        if (!stuck) return;
+        if (!stuck || player != server) return;
         stuck = false; float a = (float)(rng.NextDouble() * 0.6 - 0.3);
         vx = Speed * MathF.Sin(a); vy = -Speed * MathF.Cos(a);
     }
-    protected override void Key(Keys key, bool isDown)
+    private void Control(int player, Keys key, bool isDown)
     {
-        if (key is Keys.Left or Keys.A) left = isDown;
-        else if (key is Keys.Right or Keys.D) right = isDown;
-        else if (isDown && key is Keys.Space or Keys.Up or Keys.W) Launch();
+        if (player >= paddles.Count) return;
+        var p = paddles[player];
+        if (key is Keys.Left or Keys.A) p.Left = isDown;
+        else if (key is Keys.Right or Keys.D) p.Right = isDown;
+        else if (isDown && key is Keys.Space or Keys.Up or Keys.W) Launch(player);
     }
+    protected override void Key(Keys key, bool isDown) => Control(0, key, isDown);
+    protected override void Key2(Keys key, bool isDown) => Control(1, key, isDown);
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (phase == Phase.Playing) paddleX = Math.Clamp(ToLogical(e.Location).X, paddleW / 2, W - paddleW / 2);
+        if (phase == Phase.Playing && paddles.Count > 0) paddles[0].X = Math.Clamp(ToLogical(e.Location).X, paddles[0].Width / 2, W - paddles[0].Width / 2);
     }
-    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (phase == Phase.Playing) Launch(); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (phase == Phase.Playing) Launch(0); }
     protected override void Step(float dt)
     {
-        paddleX = Math.Clamp(paddleX + ((right ? 1 : 0) - (left ? 1 : 0)) * 640 * dt, paddleW / 2, W - paddleW / 2);
-        if (wideLeft > 0) { wideLeft -= dt; paddleW = wideLeft > 0 ? 170 : 110; paddleX = Math.Clamp(paddleX, paddleW / 2, W - paddleW / 2); }
+        foreach (var p in paddles)
+        {
+            p.X = Math.Clamp(p.X + ((p.Right ? 1 : 0) - (p.Left ? 1 : 0)) * 640 * dt, p.Width / 2, W - p.Width / 2);
+            if (p.WideLeft > 0) { p.WideLeft -= dt; p.Width = p.WideLeft > 0 ? 170 : 110; p.X = Math.Clamp(p.X, p.Width / 2, W - p.Width / 2); }
+        }
         for (int i = sparks.Count - 1; i >= 0; i--) { var s = sparks[i]; s.X += s.VX * dt; s.Y += s.VY * dt; s.VY += 500 * dt; if ((s.Life -= dt) <= 0) sparks.RemoveAt(i); }
         for (int i = drops.Count - 1; i >= 0; i--)
         {
             var d = drops[i]; d.Y += 170 * dt;
-            if (d.Y + 10 >= PaddleY && d.Y - 10 <= PaddleY + PaddleH && Math.Abs(d.X - paddleX) <= paddleW / 2 + 14)
-            { if (d.Wide) { wideLeft = 12; paddleW = 170; } else lives = Math.Min(5, lives + 1); drops.RemoveAt(i); }
+            var catcher = paddles.FirstOrDefault(p => d.Y + 10 >= PaddleY && d.Y - 10 <= PaddleY + PaddleH && Math.Abs(d.X - p.X) <= p.Width / 2 + 14);
+            if (catcher != null) { if (d.Wide) { catcher.WideLeft = 12; catcher.Width = 170; } else lives = Math.Min(5, lives + 1); drops.RemoveAt(i); }
             else if (d.Y > H + 20) drops.RemoveAt(i);
         }
-        if (stuck) { bx = paddleX; by = PaddleY - R - 1; return; }
+        if (stuck) { bx = paddles[server].X; by = PaddleY - R - 1; return; }
         for (int i = 0; i < 3 && phase == Phase.Playing && !stuck; i++) Advance(dt / 3);
     }
     private void Advance(float t)
@@ -612,14 +889,18 @@ internal sealed class ShatterGame : GameBase
         if (by < R) { by = R; vy = Math.Abs(vy); }
         if (HitBrick()) { vy = -vy; by += vy * t; }
         if (stuck) return;
-        if (vy > 0 && by + R >= PaddleY && by + R <= PaddleY + PaddleH + 10 && bx >= paddleX - paddleW / 2 - R && bx <= paddleX + paddleW / 2 + R)
+        foreach (var p in paddles)
         {
-            float offset = Math.Clamp((bx - paddleX) / (paddleW / 2), -1, 1), speed = MathF.Sqrt(vx * vx + vy * vy), a = offset * 1.05f;
+            if (!(vy > 0 && by + R >= PaddleY && by + R <= PaddleY + PaddleH + 10 && bx >= p.X - p.Width / 2 - R && bx <= p.X + p.Width / 2 + R)) continue;
+            float offset = Math.Clamp((bx - p.X) / (p.Width / 2), -1, 1), speed = MathF.Sqrt(vx * vx + vy * vy), a = offset * 1.05f;
             vx = speed * MathF.Sin(a); vy = -speed * MathF.Cos(a); by = PaddleY - R;
+            break;
         }
         if (by > H + 20)
         {
             if (--lives <= 0) { EndGame(); return; }
+            // The player whose side the ball fell on serves next.
+            if (paddles.Count > 1) server = Math.Abs(bx - paddles[0].X) <= Math.Abs(bx - paddles[1].X) ? 0 : 1;
             ResetBall();
         }
     }
@@ -664,12 +945,14 @@ internal sealed class ShatterGame : GameBase
             using (var path = Theme.Round(rect, 9)) using (var b = new SolidBrush(d.Wide ? Mint : Amber)) g.FillPath(b, path);
             Say(g, d.Wide ? "↔" : "+1", 12, FontStyle.Bold, Color.FromArgb(20, 23, 35), rect.Y + 1, rect.Width, rect.X);
         }
-        using (var p = Theme.Round(new RectangleF(paddleX - paddleW / 2, PaddleY, paddleW, PaddleH), 7)) using (var b = new SolidBrush(wideLeft > 0 ? Mint : Accent)) g.FillPath(b, p);
+        foreach (var p in paddles)
+            using (var path = Theme.Round(new RectangleF(p.X - p.Width / 2, PaddleY, p.Width, PaddleH), 7)) using (var b = new SolidBrush(p.WideLeft > 0 ? Mint : p.Color)) g.FillPath(b, path);
         Glow(g, new PointF(bx, by), R, Color.White);
         Say(g, score.ToString("N0"), 26, FontStyle.Bold, Color.White, 18, 300, 22, StringAlignment.Near);
         Say(g, $"Level {level}", 14, FontStyle.Regular, Muted, 28, W, 0);
         for (int i = 0; i < lives; i++) Glow(g, new PointF(W - 30 - i * 22, 36), 6, Accent);
-        if (stuck && phase == Phase.Playing) Say(g, "Space or click to launch", 15, FontStyle.Regular, Muted, PaddleY - 70, W);
+        if (stuck && phase == Phase.Playing)
+            Say(g, paddles.Count < 2 ? "Space, Ⓐ or click to launch" : server == 0 ? "Player 1: Space or Ⓐ to launch" : "Player 2: F or Ⓐ to launch", 15, FontStyle.Regular, Muted, PaddleY - 70, W);
     }
     public static void Preview(Graphics g, RectangleF r)
     {
@@ -686,28 +969,47 @@ internal sealed class ShatterGame : GameBase
 }
 
 // DRIFT — pilot a ship through a field of rocks: turn, thrust and fire; big rocks split into smaller, faster ones.
+// Two players fly a ship each and share the score; each ship has its own lives, and the game ends when both are lost.
 internal sealed class DriftGame : GameBase
 {
     private const float W = 800, H = 600;
     private sealed class Rock { public float X, Y, VX, VY, Angle, Spin; public int Size; public float[] Shape = Array.Empty<float>(); }
     private sealed class Shot { public float X, Y, VX, VY, Life; }
     private sealed class Bit { public float X, Y, VX, VY, Life; public Color C; }
+    private sealed class Ship
+    {
+        public float X, Y, VX, VY, A, Cooldown, Invulnerable, HomeX;
+        public bool TurnLeft, TurnRight, Thrust, Fire;
+        public int Lives = 3; public Color Color;
+        public bool Out => Lives <= 0;
+    }
     private readonly List<Rock> rocks = new(); private readonly List<Shot> shots = new(); private readonly List<Bit> bits = new();
+    private readonly List<Ship> ships = new();
     private readonly PointF[] stars;
-    private float sx, sy, svx, svy, sa, cooldown, invulnerable, flicker;
-    private bool turnLeft, turnRight, thrust, fire;
-    private int lives, wave;
+    private float flicker;
+    private int wave;
     public override string Title => "Drift";
     protected override SizeF Logical => new(W, H);
-    protected override string OverTitle => "Ship lost";
-    protected override string ScoreLine => $"Score {score:N0}   ·   Wave {wave}   ·   Best {GameScores.Best(Title):N0}";
+    protected override string OverTitle => Two ? "Both ships lost" : "Ship lost";
+    protected override string ScoreLine => Two ? $"Score {score:N0}   ·   Wave {wave}" : $"Score {score:N0}   ·   Wave {wave}   ·   Best {GameScores.Best(Title):N0}";
+    protected override Keys PadKey(Pad button) => button switch
+    {
+        Pad.Left => Keys.Left, Pad.Right => Keys.Right, Pad.Up or Pad.B or Pad.R1 => Keys.Up, Pad.A or Pad.X => Keys.Space, _ => Keys.None,
+    };
     public DriftGame()
     {
         var seeded = new Random(7); stars = Enumerable.Range(0, 90).Select(_ => new PointF((float)seeded.NextDouble() * W, (float)seeded.NextDouble() * H)).ToArray();
         Restart();
     }
-    protected override void Restart() { lives = 3; wave = 0; rocks.Clear(); shots.Clear(); bits.Clear(); turnLeft = turnRight = thrust = fire = false; Respawn(); NextWave(); }
-    private void Respawn() { sx = W / 2; sy = H / 2; svx = svy = 0; sa = -MathF.PI / 2; invulnerable = 2.5f; }
+    protected override void Restart()
+    {
+        wave = 0; rocks.Clear(); shots.Clear(); bits.Clear(); ships.Clear();
+        if (Two) { ships.Add(new Ship { HomeX = W * 0.4f, Color = Accent }); ships.Add(new Ship { HomeX = W * 0.6f, Color = P2Color }); }
+        else ships.Add(new Ship { HomeX = W / 2, Color = Accent });
+        foreach (var s in ships) Respawn(s);
+        NextWave();
+    }
+    private static void Respawn(Ship s) { s.X = s.HomeX; s.Y = H / 2; s.VX = s.VY = 0; s.A = -MathF.PI / 2; s.Invulnerable = 2.5f; }
     private static float Radius(int size) => size == 3 ? 46 : size == 2 ? 27 : 15;
     private void NextWave()
     {
@@ -715,7 +1017,7 @@ internal sealed class DriftGame : GameBase
         for (int i = 0; i < 2 + wave; i++)
         {
             float x, y;
-            do { x = (float)rng.NextDouble() * W; y = (float)rng.NextDouble() * H; } while ((x - sx) * (x - sx) + (y - sy) * (y - sy) < 220 * 220);
+            do { x = (float)rng.NextDouble() * W; y = (float)rng.NextDouble() * H; } while (ships.Any(s => !s.Out && (x - s.X) * (x - s.X) + (y - s.Y) * (y - s.Y) < 220 * 220));
             rocks.Add(MakeRock(3, x, y));
         }
     }
@@ -724,13 +1026,16 @@ internal sealed class DriftGame : GameBase
         float speed = (30 + (float)rng.NextDouble() * 50) * (1 + wave * 0.07f) * (size == 1 ? 1.6f : size == 2 ? 1.25f : 1f), a = (float)(rng.NextDouble() * Math.PI * 2);
         return new Rock { X = x, Y = y, Size = size, VX = speed * MathF.Cos(a), VY = speed * MathF.Sin(a), Spin = (float)(rng.NextDouble() - 0.5) * 1.6f, Shape = Enumerable.Range(0, 11).Select(_ => 0.72f + (float)rng.NextDouble() * 0.4f).ToArray() };
     }
-    protected override void Key(Keys key, bool isDown)
+    private static void Control(Ship? s, Keys key, bool isDown)
     {
-        if (key is Keys.Left or Keys.A) turnLeft = isDown;
-        else if (key is Keys.Right or Keys.D) turnRight = isDown;
-        else if (key is Keys.Up or Keys.W) thrust = isDown;
-        else if (key == Keys.Space) fire = isDown;
+        if (s == null) return;
+        if (key is Keys.Left or Keys.A) s.TurnLeft = isDown;
+        else if (key is Keys.Right or Keys.D) s.TurnRight = isDown;
+        else if (key is Keys.Up or Keys.W) s.Thrust = isDown;
+        else if (key == Keys.Space) s.Fire = isDown;
     }
+    protected override void Key(Keys key, bool isDown) => Control(ships.ElementAtOrDefault(0), key, isDown);
+    protected override void Key2(Keys key, bool isDown) => Control(ships.ElementAtOrDefault(1), key, isDown);
     private static void Wrap(ref float x, ref float y, float margin) { if (x < -margin) x += W + margin * 2; else if (x > W + margin) x -= W + margin * 2; if (y < -margin) y += H + margin * 2; else if (y > H + margin) y -= H + margin * 2; }
     private void Burst(float x, float y, Color c, int count)
     {
@@ -740,16 +1045,20 @@ internal sealed class DriftGame : GameBase
     protected override void Step(float dt)
     {
         flicker += dt;
-        sa += ((turnRight ? 1 : 0) - (turnLeft ? 1 : 0)) * 4.2f * dt;
-        if (thrust) { svx += MathF.Cos(sa) * 300 * dt; svy += MathF.Sin(sa) * 300 * dt; }
-        float damp = MathF.Pow(0.55f, dt); svx *= damp; svy *= damp;
-        float sp = MathF.Sqrt(svx * svx + svy * svy); if (sp > 420) { svx *= 420 / sp; svy *= 420 / sp; }
-        sx += svx * dt; sy += svy * dt; Wrap(ref sx, ref sy, 12);
-        invulnerable -= dt; cooldown -= dt;
-        if (fire && cooldown <= 0 && shots.Count < 8)
+        foreach (var s in ships)
         {
-            shots.Add(new Shot { X = sx + MathF.Cos(sa) * 16, Y = sy + MathF.Sin(sa) * 16, VX = MathF.Cos(sa) * 560 + svx, VY = MathF.Sin(sa) * 560 + svy, Life = 0.95f });
-            cooldown = 0.17f;
+            if (s.Out) continue;
+            s.A += ((s.TurnRight ? 1 : 0) - (s.TurnLeft ? 1 : 0)) * 4.2f * dt;
+            if (s.Thrust) { s.VX += MathF.Cos(s.A) * 300 * dt; s.VY += MathF.Sin(s.A) * 300 * dt; }
+            float damp = MathF.Pow(0.55f, dt); s.VX *= damp; s.VY *= damp;
+            float sp = MathF.Sqrt(s.VX * s.VX + s.VY * s.VY); if (sp > 420) { s.VX *= 420 / sp; s.VY *= 420 / sp; }
+            s.X += s.VX * dt; s.Y += s.VY * dt; Wrap(ref s.X, ref s.Y, 12);
+            s.Invulnerable -= dt; s.Cooldown -= dt;
+            if (s.Fire && s.Cooldown <= 0 && shots.Count < 8 * ships.Count)
+            {
+                shots.Add(new Shot { X = s.X + MathF.Cos(s.A) * 16, Y = s.Y + MathF.Sin(s.A) * 16, VX = MathF.Cos(s.A) * 560 + s.VX, VY = MathF.Sin(s.A) * 560 + s.VY, Life = 0.95f });
+                s.Cooldown = 0.17f;
+            }
         }
         for (int i = shots.Count - 1; i >= 0; i--) { var s = shots[i]; s.X += s.VX * dt; s.Y += s.VY * dt; Wrap(ref s.X, ref s.Y, 2); if ((s.Life -= dt) <= 0) shots.RemoveAt(i); }
         for (int i = bits.Count - 1; i >= 0; i--) { var b = bits[i]; b.X += b.VX * dt; b.Y += b.VY * dt; if ((b.Life -= dt) <= 0) bits.RemoveAt(i); }
@@ -764,11 +1073,13 @@ internal sealed class DriftGame : GameBase
             Burst(r.X, r.Y, Color.FromArgb(190, 196, 220), 6 + r.Size * 3);
             if (r.Size > 1) { rocks.Add(MakeRock(r.Size - 1, r.X, r.Y)); rocks.Add(MakeRock(r.Size - 1, r.X, r.Y)); }
         }
-        if (invulnerable <= 0 && rocks.Any(r => { float reach = Radius(r.Size) * 0.85f + 11; return (r.X - sx) * (r.X - sx) + (r.Y - sy) * (r.Y - sy) < reach * reach; }))
+        foreach (var s in ships)
         {
-            Burst(sx, sy, Accent, 26); Burst(sx, sy, Amber, 12);
-            if (--lives <= 0) { EndGame(); return; }
-            Respawn();
+            if (s.Out || s.Invulnerable > 0 || !rocks.Any(r => { float reach = Radius(r.Size) * 0.85f + 11; return (r.X - s.X) * (r.X - s.X) + (r.Y - s.Y) * (r.Y - s.Y) < reach * reach; })) continue;
+            Burst(s.X, s.Y, s.Color, 26); Burst(s.X, s.Y, Amber, 12);
+            s.Lives--; s.Fire = s.Thrust = false;
+            if (ships.All(x => x.Out)) { EndGame(); return; }
+            if (!s.Out) Respawn(s);
         }
         if (rocks.Count == 0) NextWave();
     }
@@ -792,21 +1103,24 @@ internal sealed class DriftGame : GameBase
             foreach (var r in rocks) { var pts = RockPoints(r); g.FillPolygon(fill, pts); g.DrawPolygon(pen, pts); }
         foreach (var b in bits) using (var br = new SolidBrush(Color.FromArgb((int)(255 * Math.Clamp(b.Life, 0, 1)), b.C))) g.FillEllipse(br, b.X - 2, b.Y - 2, 4, 4);
         foreach (var s in shots) Glow(g, new PointF(s.X, s.Y), 2.6f, Color.White);
-        if (phase != Phase.Over && (invulnerable <= 0 || (int)(flicker * 10) % 2 == 0))
+        foreach (var s in ships)
         {
-            if (thrust && phase == Phase.Playing)
+            if (phase == Phase.Over || s.Out || (s.Invulnerable > 0 && (int)(flicker * 10) % 2 != 0)) continue;
+            if (s.Thrust && phase == Phase.Playing)
             {
                 float len = 14 + MathF.Sin(flicker * 40) * 4;
-                var flame = new[] { new PointF(sx + MathF.Cos(sa + 2.7f) * 8, sy + MathF.Sin(sa + 2.7f) * 8), new PointF(sx - MathF.Cos(sa) * len, sy - MathF.Sin(sa) * len), new PointF(sx + MathF.Cos(sa - 2.7f) * 8, sy + MathF.Sin(sa - 2.7f) * 8) };
+                var flame = new[] { new PointF(s.X + MathF.Cos(s.A + 2.7f) * 8, s.Y + MathF.Sin(s.A + 2.7f) * 8), new PointF(s.X - MathF.Cos(s.A) * len, s.Y - MathF.Sin(s.A) * len), new PointF(s.X + MathF.Cos(s.A - 2.7f) * 8, s.Y + MathF.Sin(s.A - 2.7f) * 8) };
                 using var fb = new SolidBrush(Amber); g.FillPolygon(fb, flame);
             }
-            var ship = ShipPoints(sx, sy, sa, 1);
-            using var hull = new SolidBrush(Color.FromArgb(20, 23, 35)); g.FillPolygon(hull, ship);
-            using var edge = new Pen(Accent, 2.2f) { LineJoin = LineJoin.Round }; g.DrawPolygon(edge, ship);
+            var hullPoints = ShipPoints(s.X, s.Y, s.A, 1);
+            using var hull = new SolidBrush(Color.FromArgb(20, 23, 35)); g.FillPolygon(hull, hullPoints);
+            using var edge = new Pen(s.Color, 2.2f) { LineJoin = LineJoin.Round }; g.DrawPolygon(edge, hullPoints);
         }
         Say(g, score.ToString("N0"), 26, FontStyle.Bold, Color.White, 14, 300, 20, StringAlignment.Near);
         Say(g, $"Wave {wave}", 14, FontStyle.Regular, Muted, 24, W, 0);
-        using (var life = new Pen(Accent, 1.6f)) for (int i = 0; i < lives; i++) g.DrawPolygon(life, ShipPoints(W - 30 - i * 26, 34, -MathF.PI / 2, 0.7f));
+        // Lives: player 1's along the top right, player 2's under them.
+        for (int k = 0; k < ships.Count; k++)
+            using (var life = new Pen(ships[k].Color, 1.6f)) for (int i = 0; i < ships[k].Lives; i++) g.DrawPolygon(life, ShipPoints(W - 30 - i * 26, 34 + k * 30, -MathF.PI / 2, 0.7f));
     }
     public static void Preview(Graphics g, RectangleF r)
     {
@@ -826,18 +1140,36 @@ internal sealed class DriftGame : GameBase
 }
 
 // NIGHTLINE — run across the rooftops of a city at night: jump the gaps (double jump in the air), clear rooftop
-// vents and grab signals. It keeps getting faster.
+// vents and grab signals. It keeps getting faster. Two players run side by side over the same roofs; whoever stays
+// on the skyline longer wins.
 internal sealed class NightlineGame : GameBase
 {
     private const float W = 900, H = 500, PX = 170, Box = 26;
     private sealed class Roof { public float X, Width, Top, Vent = -1, Coin = -1; public int Seed; public bool Taken; }
-    private readonly List<Roof> roofs = new(); private readonly Queue<PointF> trail = new();
+    private sealed class Runner
+    {
+        public float X, Y, VY, OutAt = -1; public bool Grounded; public int Jumps, Bonus; public Color Color;
+        public readonly Queue<PointF> Trail = new();
+        public bool Out => OutAt >= 0;
+        public void Jump()
+        {
+            if (Out) return;
+            if (Grounded) { VY = -780; Grounded = false; Jumps = 1; }
+            else if (Jumps < 2) { VY = -680; Jumps = 2; }
+        }
+    }
+    private readonly List<Roof> roofs = new(); private readonly List<Runner> runners = new();
     private readonly (float X, float W, float H)[] skyline;
-    private float py, vy, speed, distance, time; private bool grounded; private int jumps, bonus;
+    private float speed, distance, time;
     public override string Title => "Nightline";
     protected override SizeF Logical => new(W, H);
-    protected override string OverTitle => "Off the skyline";
-    protected override string ScoreLine => $"Score {score:N0}   ·   {distance / 50:N0} m   ·   Best {GameScores.Best(Title):N0}";
+    protected override string OverTitle => !Two ? "Off the skyline"
+        : runners[0].OutAt == runners[1].OutAt ? "Dead heat" : runners[0].OutAt > runners[1].OutAt ? "Player 1 wins!" : "Player 2 wins!";
+    protected override string ScoreLine => Two
+        ? $"Player 1  {Ran(runners[0]) / 50:N0} m   ·   Player 2  {Ran(runners[1]) / 50:N0} m   ·   Score {score:N0}"
+        : $"Score {score:N0}   ·   {distance / 50:N0} m   ·   Best {GameScores.Best(Title):N0}";
+    private float Ran(Runner p) => p.Out ? p.OutAt : distance;
+    protected override Keys PadKey(Pad button) => button is Pad.A or Pad.B or Pad.Up ? Keys.Space : Keys.None;
     public NightlineGame()
     {
         var seeded = new Random(11); float x = 0; var list = new List<(float, float, float)>();
@@ -846,11 +1178,13 @@ internal sealed class NightlineGame : GameBase
     }
     protected override void Restart()
     {
-        roofs.Clear(); trail.Clear();
+        roofs.Clear(); runners.Clear();
         roofs.Add(new Roof { X = -60, Width = 720, Top = 360, Seed = 1 });
-        speed = 330; distance = time = 0; bonus = 0;
+        speed = 330; distance = time = 0;
         while (roofs[^1].X + roofs[^1].Width < W * 2) AddRoof();
-        py = 360 - Box; vy = 0; grounded = true; jumps = 0;
+        runners.Add(new Runner { X = PX, Color = Accent });
+        if (Two) runners.Add(new Runner { X = PX - 70, Color = P2Color });
+        foreach (var r in runners) { r.Y = 360 - Box; r.Grounded = true; }
     }
     private void AddRoof()
     {
@@ -862,12 +1196,8 @@ internal sealed class NightlineGame : GameBase
         if (rng.NextDouble() < 0.55) roof.Coin = width * (0.2f + (float)rng.NextDouble() * 0.6f);
         roofs.Add(roof);
     }
-    protected override void Key(Keys key, bool isDown)
-    {
-        if (!isDown || key is not (Keys.Space or Keys.Up or Keys.W)) return;
-        if (grounded) { vy = -780; grounded = false; jumps = 1; }
-        else if (jumps < 2) { vy = -680; jumps = 2; }
-    }
+    protected override void Key(Keys key, bool isDown) { if (isDown && key is Keys.Space or Keys.Up or Keys.W && runners.Count > 0) runners[0].Jump(); }
+    protected override void Key2(Keys key, bool isDown) { if (isDown && key is Keys.Space or Keys.Up && runners.Count > 1) runners[1].Jump(); }
     protected override void Step(float dt)
     {
         time += dt; speed = Math.Min(760, speed + 9 * dt);
@@ -875,20 +1205,31 @@ internal sealed class NightlineGame : GameBase
         foreach (var r in roofs) r.X -= dx;
         roofs.RemoveAll(r => r.X + r.Width < -120);
         while (roofs[^1].X + roofs[^1].Width < W + 400) AddRoof();
-        float before = py + Box; vy += 2300 * dt; py += vy * dt; float bottom = py + Box;
-        grounded = false;
+        foreach (var p in runners)
+        {
+            if (p.Out) continue;
+            if (Fell(p, dt)) p.OutAt = distance;
+            else p.Trail.Enqueue(new PointF(p.X + Box / 2, p.Y + Box / 2));
+            while (p.Trail.Count > (p.Out ? 0 : 10)) p.Trail.Dequeue();
+        }
+        score = (int)(distance / 50) + runners.Sum(p => p.Bonus);
+        if (runners.All(p => p.Out)) EndGame();
+    }
+    /// <summary>Moves a runner one step; true if that step ends their run.</summary>
+    private bool Fell(Runner p, float dt)
+    {
+        float before = p.Y + Box; p.VY += 2300 * dt; p.Y += p.VY * dt; float bottom = p.Y + Box;
+        p.Grounded = false;
         foreach (var r in roofs)
         {
-            if (PX + Box <= r.X || PX >= r.X + r.Width) continue;
-            if (vy >= 0 && before <= r.Top + 1 && bottom >= r.Top) { py = r.Top - Box; vy = 0; grounded = true; jumps = 0; bottom = r.Top; }
-            else if (bottom > r.Top + 6) { EndGame(); return; } // ran into the side of a building
-            if (r.Vent >= 0 && PX + Box > r.X + r.Vent + 3 && PX < r.X + r.Vent + 19 && bottom > r.Top - 30) { EndGame(); return; }
+            if (p.X + Box <= r.X || p.X >= r.X + r.Width) continue;
+            if (p.VY >= 0 && before <= r.Top + 1 && bottom >= r.Top) { p.Y = r.Top - Box; p.VY = 0; p.Grounded = true; p.Jumps = 0; bottom = r.Top; }
+            else if (bottom > r.Top + 6) return true; // ran into the side of a building
+            if (r.Vent >= 0 && p.X + Box > r.X + r.Vent + 3 && p.X < r.X + r.Vent + 19 && bottom > r.Top - 30) return true;
         }
         foreach (var r in roofs)
-            if (r.Coin >= 0 && !r.Taken && Math.Abs(r.X + r.Coin - (PX + Box / 2)) < 22 && Math.Abs(r.Top - 80 - (py + Box / 2)) < 26) { r.Taken = true; bonus += 25; }
-        if (py > H + 40) { EndGame(); return; }
-        score = (int)(distance / 50) + bonus;
-        trail.Enqueue(new PointF(PX + Box / 2, py + Box / 2)); while (trail.Count > 10) trail.Dequeue();
+            if (r.Coin >= 0 && !r.Taken && Math.Abs(r.X + r.Coin - (p.X + Box / 2)) < 22 && Math.Abs(r.Top - 80 - (p.Y + Box / 2)) < 26) { r.Taken = true; p.Bonus += 25; }
+        return p.Y > H + 40;
     }
     protected override void Render(Graphics g)
     {
@@ -909,11 +1250,21 @@ internal sealed class NightlineGame : GameBase
             if (r.Vent >= 0) { using var vent = Theme.Round(new RectangleF(r.X + r.Vent, r.Top - 30, 22, 30), 4); using var vb = new SolidBrush(Pink); g.FillPath(vb, vent); }
             if (r.Coin >= 0 && !r.Taken) Glow(g, new PointF(r.X + r.Coin, r.Top - 80 + MathF.Sin(time * 5 + r.Seed % 7) * 4), 7, Mint);
         }
-        int n = 0; foreach (var p in trail) { n++; using var tb = new SolidBrush(Color.FromArgb(n * 12, Accent)); g.FillEllipse(tb, p.X - n * 1.2f - 4, p.Y - 3, 6, 6); }
-        using (var runner = Theme.Round(new RectangleF(PX, py, Box, Box), 7)) using (var rb = new SolidBrush(Accent)) g.FillPath(rb, runner);
-        using (var visor = new SolidBrush(Color.FromArgb(20, 23, 35))) g.FillRectangle(visor, PX + 14, py + 7, 8, 5);
+        foreach (var p in runners)
+        {
+            int n = 0; foreach (var t in p.Trail) { n++; using var tb = new SolidBrush(Color.FromArgb(n * 12, p.Color)); g.FillEllipse(tb, t.X - n * 1.2f - 4, t.Y - 3, 6, 6); }
+            if (p.Out) continue;
+            using (var runner = Theme.Round(new RectangleF(p.X, p.Y, Box, Box), 7)) using (var rb = new SolidBrush(p.Color)) g.FillPath(rb, runner);
+            using (var visor = new SolidBrush(Color.FromArgb(20, 23, 35))) g.FillRectangle(visor, p.X + 14, p.Y + 7, 8, 5);
+        }
         Say(g, score.ToString("N0"), 26, FontStyle.Bold, Color.White, 14, 300, 20, StringAlignment.Near);
-        Say(g, $"Best {GameScores.Best(Title):N0}", 14, FontStyle.Regular, Color.FromArgb(170, 176, 200), 24, W - 24, 0, StringAlignment.Far);
+        if (runners.Count > 1)
+        {
+            string Status(int i) => runners[i].Out ? $"P{i + 1} out at {runners[i].OutAt / 50:N0} m" : $"P{i + 1} running";
+            Say(g, Status(0), 14, FontStyle.Bold, Accent, 18, W - 24, 0, StringAlignment.Far);
+            Say(g, Status(1), 14, FontStyle.Bold, P2Color, 40, W - 24, 0, StringAlignment.Far);
+        }
+        else Say(g, $"Best {GameScores.Best(Title):N0}", 14, FontStyle.Regular, Color.FromArgb(170, 176, 200), 24, W - 24, 0, StringAlignment.Far);
     }
     public static void Preview(Graphics g, RectangleF r)
     {
@@ -1042,7 +1393,28 @@ internal sealed class GamesMenu : Control
         this.games = games;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         BackColor = Theme.Background; TabStop = true; Cursor = Cursors.Hand;
+        // A controller moves around the menu too: the D-pad or stick picks a game and Ⓐ starts it.
+        GamePads.Start();
+        padTimer.Tick += (_, _) => PollPad();
+        padTimer.Start();
     }
+    private readonly System.Windows.Forms.Timer padTimer = new() { Interval = 30 };
+    private Pad padHeld = Pad.A | Pad.Start; // swallow a press still held from before
+    private float padRepeat;
+    private void PollPad()
+    {
+        if (!Visible || !Focused || Form.ActiveForm == null) { padHeld = Pad.A | Pad.Start; return; }
+        Pad now = GamePads.Read(0) | GamePads.Read(1), pressed = now & ~padHeld, dirs = now & Pad.Directions;
+        padHeld = now;
+        if ((pressed & (Pad.A | Pad.Start)) != 0) { GameChosen?.Invoke(games[selected]); return; }
+        // A held direction moves once, then repeats after a short wait.
+        if (dirs == Pad.None) return;
+        if ((pressed & Pad.Directions) != 0) padRepeat = 0.35f;
+        else if ((padRepeat -= 0.03f) > 0) return;
+        else padRepeat = 0.12f;
+        MoveSelection(dirs.HasFlag(Pad.Right) ? Keys.Right : dirs.HasFlag(Pad.Left) ? Keys.Left : dirs.HasFlag(Pad.Down) ? Keys.Down : Keys.Up);
+    }
+    protected override void Dispose(bool disposing) { if (disposing) padTimer.Dispose(); base.Dispose(disposing); }
     private float K => DeviceDpi / 96f;
     private int Gap => (int)(18 * K);
     private int TileHeight(int width) => (int)((width - 24 * K) * 0.52f + 148 * K);
@@ -1099,12 +1471,17 @@ internal sealed class GamesMenu : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        if (e.KeyCode is Keys.Enter or Keys.Space) { GameChosen?.Invoke(games[selected]); return; }
+        MoveSelection(e.KeyCode);
+    }
+    private void MoveSelection(Keys key)
+    {
         int columns = Grid().Columns;
-        if (e.KeyCode == Keys.Right) selected = Math.Min(games.Count - 1, selected + 1);
-        else if (e.KeyCode == Keys.Left) selected = Math.Max(0, selected - 1);
-        else if (e.KeyCode == Keys.Down) selected = Math.Min(games.Count - 1, selected + columns);
-        else if (e.KeyCode == Keys.Up) selected = Math.Max(0, selected - columns);
-        else if (e.KeyCode is Keys.Enter or Keys.Space) { GameChosen?.Invoke(games[selected]); return; }
+        if (key == Keys.Right) selected = Math.Min(games.Count - 1, selected + 1);
+        else if (key == Keys.Left) selected = Math.Max(0, selected - 1);
+        else if (key == Keys.Down) selected = Math.Min(games.Count - 1, selected + columns);
+        else if (key == Keys.Up) selected = Math.Max(0, selected - columns);
+        else return;
         var tile = Tile(selected);
         if (tile.Top < 0) ScrollTo(scrollY + tile.Top - (int)(8 * K));
         else if (tile.Bottom > Height) ScrollTo(scrollY + tile.Bottom - Height + (int)(8 * K));

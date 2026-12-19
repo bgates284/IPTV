@@ -239,7 +239,7 @@ body.expanded #chrome, body.expanded #sidebar { display: none; }
 .game-tile .best.has { color: var(--accent); }
 .game-header { display: flex; align-items: center; gap: 16px; height: 54px; flex: none; padding: 0 4px; }
 #game-title { font-size: 22px; white-space: nowrap; }
-#game-help { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#game-help { font-size: 13px; line-height: 1.4; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 #game-canvas { flex: 1; min-height: 0; width: 100%; outline: none; display: block; touch-action: none; }
 #game-frame { flex: 1; min-height: 0; width: 100%; border: 0; border-radius: 12px; display: block; background: #0f111a; }
 #game-frame[hidden], #game-canvas[hidden] { display: none; }
