@@ -783,7 +783,8 @@ let menuRepeat = 0, menuLast = 0;
 //             L1 / R1 previous / next section · ⋯ expand the player · ☰ play / pause what is playing
 //   Watching  ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · ⋯ expand
 //   Dialogs   D-pad moves between controls · Ⓐ press · Ⓑ close
-// Games (and the focused games list) read the controllers themselves. Browsers don't let a controller press
+// Games (and the focused games list) read the controllers themselves; Start + Select together leave a game.
+// Browsers don't let a controller press
 // switch the page to full screen, so ⋯ expands the player in the window instead.
 const appPads = createPads(2);
 const FOCUSABLE = "button:not([disabled]), a[href], input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea, [tabindex]:not([tabindex='-1'])";
@@ -834,8 +835,14 @@ function stepSection(by) {
 (function pollAppPads(now) {
   requestAnimationFrame(pollAppPads);
   const states = appPads(); // read every frame, so a press made while away is not seen as new later
-  if (!document.hasFocus() || !$("game-view").hidden) { appDir = null; return; }
   const pressed = (n) => states.some((s) => s.pressed(n)), held = (n) => states.some((s) => s.held[n]);
+  if (!document.hasFocus()) { appDir = null; return; }
+  // In a game, which reads the controllers itself, Start and Select together leave it.
+  if (!$("game-view").hidden) {
+    appDir = null;
+    if (held("start") && held("select") && (pressed("start") || pressed("select"))) showGamesMenu();
+    return;
+  }
   // One direction at a time, repeating while held.
   const dirNow = held("up") ? "ArrowUp" : held("down") ? "ArrowDown" : held("left") ? "ArrowLeft" : held("right") ? "ArrowRight" : null;
   let step = null;

@@ -6,8 +6,28 @@
 
 const NAMES = ["a", "b", "x", "y", "l1", "r1", "l2", "r2", "select", "start", "l3", "r3", "up", "down", "left", "right"];
 
+// Inside the desktop app (WebView2) the app reads the controllers itself and sends them here every frame, since the
+// browser there only notices a controller after a button is pressed on the page. While those messages keep coming
+// they are used instead of the browser's own list.
+let hostPads = null, hostAt = 0;
+try {
+  window.chrome?.webview?.addEventListener("message", (e) => {
+    if (e.data?.type !== "pads" || !Array.isArray(e.data.pads)) return;
+    hostAt = performance.now();
+    hostPads = e.data.pads.map((p, i) => ({
+      index: i, id: "STREAM controller", connected: true, mapping: "standard", timestamp: hostAt,
+      axes: p.axes ?? [0, 0, 0, 0],
+      buttons: (p.buttons ?? []).map((on, b) => {
+        const value = b === 6 ? p.triggers?.[0] ?? (on ? 1 : 0) : b === 7 ? p.triggers?.[1] ?? (on ? 1 : 0) : on ? 1 : 0;
+        return { pressed: !!on, value };
+      }),
+    }));
+  });
+} catch { /* not in the app */ }
+
 /** The connected controllers, in connection order. */
 export function connectedPads() {
+  if (hostPads && performance.now() - hostAt < 1000) return hostPads;
   let list = [];
   try { list = navigator.getGamepads ? [...navigator.getGamepads()] : []; } catch { list = []; }
   return list.filter((p) => p && p.connected && p.buttons.length >= 4);

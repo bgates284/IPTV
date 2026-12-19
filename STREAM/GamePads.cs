@@ -2,6 +2,9 @@ using Windows.Gaming.Input;
 
 namespace STREAM;
 
+/// <summary>A controller's buttons, sticks (-1..1, up and left negative) and triggers (0..1).</summary>
+internal readonly record struct PadState(Pad Buttons, float LeftX, float LeftY, float RightX, float RightY, float LeftTrigger, float RightTrigger);
+
 /// <summary>Buttons of a game controller, in the layout printed on a Stadia or Xbox pad.</summary>
 [Flags]
 internal enum Pad
@@ -69,14 +72,32 @@ internal static class GamePads
     public static int Count { get { Start(); lock (slots) return slots.Count; } }
 
     /// <summary>What player <paramref name="player"/>'s controller (0 = the first) is pressing now; None if there is no such controller.</summary>
-    public static Pad Read(int player)
+    public static Pad Read(int player) => ReadState(player)?.Buttons ?? Pad.None;
+
+    /// <summary>
+    /// One controller's buttons plus its sticks (-1..1, up and left negative) and triggers (0..1), or null if there
+    /// is no such controller. For the web pages, which get the controllers from the app (see WebGameHost).
+    /// </summary>
+    public static PadState? ReadState(int player)
     {
         Start();
         Slot? s;
         lock (slots) s = player < slots.Count ? slots[player] : null;
-        if (s == null) return Pad.None;
-        try { return s.Xbox != null ? ReadXbox(s.Xbox.GetCurrentReading()) : ReadRaw(s); }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ObjectDisposedException) { return Pad.None; }
+        if (s == null) return null;
+        try
+        {
+            if (s.Xbox != null)
+            {
+                var r = s.Xbox.GetCurrentReading();
+                return new PadState(ReadXbox(r), (float)r.LeftThumbstickX, (float)-r.LeftThumbstickY, (float)r.RightThumbstickX, (float)-r.RightThumbstickY, (float)r.LeftTrigger, (float)r.RightTrigger);
+            }
+            var buttons = ReadRaw(s);
+            // HID order: X Y (left stick), Z Rz (right stick), then the accelerator and brake (right and left triggers).
+            float Axis(int i) => s.AxesLive && i < s.Axes.Length ? (float)(s.Axes[i] * 2 - 1) : 0;
+            float Trigger(int i) => s.AxesLive && i < s.Axes.Length ? (float)Math.Clamp(s.Axes[i], 0, 1) : 0;
+            return new PadState(buttons, Axis(0), Axis(1), Axis(2), Axis(3), Trigger(5), Trigger(4));
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ObjectDisposedException) { return null; }
     }
 
     private static Pad ReadXbox(GamepadReading r)

@@ -53,7 +53,7 @@ internal sealed class RadioArtView : Control
 }
 
 // Headshot cards (photo, actor, character) wrapped into the space under the details; the wheel scrolls.
-internal sealed class CastStrip : Control
+internal sealed class CastStrip : Control, IArrowNavigable
 {
     private readonly ArtworkCache photos = new(200, 260, 96);
     private readonly ToolTip tip = new();
@@ -65,7 +65,8 @@ internal sealed class CastStrip : Control
     public CastStrip()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-        BackColor = Color.Transparent; ForeColor = Theme.Text; Visible = false; AccessibleName = "Cast";
+        BackColor = Color.Transparent; ForeColor = Theme.Text; Visible = false; AccessibleName = "Cast"; TabStop = true;
+        SetStyle(ControlStyles.Selectable, true);
         photos.Changed += () => { if (!IsDisposed) Invalidate(); };
     }
     /// <summary>A cast card was clicked: show that person's other roles.</summary>
@@ -76,7 +77,7 @@ internal sealed class CastStrip : Control
     {
         lookups?.Cancel(); lookups?.Dispose(); lookups = null;
         members = cast.Select(m => new CastMember { Name = m.Name, Character = m.Character, Photo = m.Photo }).ToList();
-        scroll = 0; hovered = -1; Visible = members.Count > 0; Invalidate();
+        scroll = 0; hovered = -1; chosen = 0; Visible = members.Count > 0; Invalidate();
         if (photoLookup != null && members.Any(m => m.Photo.Length == 0)) { lookups = new CancellationTokenSource(); _ = FindPhotos(members, lookups.Token); }
     }
     private async Task FindPhotos(List<CastMember> list, CancellationToken token)
@@ -131,7 +132,7 @@ internal sealed class CastStrip : Control
                     using var initialsFont = new Font("Segoe UI", 18, FontStyle.Bold);
                     TextRenderer.DrawText(g, initials, initialsFont, photoRect, Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
-                if (i == hovered) using (var pen = new Pen(Theme.Accent, Math.Max(1, 2*K))) g.DrawPath(pen, path);
+                if (i == hovered || (Focused && i == chosen)) using (var pen = new Pen(Theme.Accent, Math.Max(1, (Focused && i == chosen ? 3 : 2)*K))) g.DrawPath(pen, path);
             }
             var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
             TextRenderer.DrawText(g, member.Name, nameFont, new Rectangle(card.X - (int)(4*K), photoRect.Bottom + (int)(5*K), card.Width + (int)(8*K), (int)(20*K)), Theme.Text, flags);
@@ -164,6 +165,31 @@ internal sealed class CastStrip : Control
     }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hovered >= 0) { hovered = -1; Invalidate(); } }
     protected override void OnResize(EventArgs e) { base.OnResize(e); scroll = Math.Clamp(scroll, 0, Math.Max(0, ContentHeight - ClientSize.Height)); }
+    // Keyboard and controller: the arrows pick a person (outlined while the strip has focus), Enter opens their roles.
+    private int chosen;
+    public bool CanMove(Keys direction) => members.Count > 0 && direction switch
+    {
+        Keys.Left => chosen % Columns > 0,
+        Keys.Right => chosen % Columns < Columns - 1 && chosen + 1 < members.Count,
+        Keys.Up => chosen >= Columns,
+        Keys.Down => chosen + Columns < members.Count,
+        _ => false,
+    };
+    protected override bool IsInputKey(Keys keyData) => keyData is Keys.Left or Keys.Right or Keys.Up or Keys.Down || base.IsInputKey(keyData);
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (members.Count == 0) return;
+        if (e.KeyCode == Keys.Enter) { PersonClicked?.Invoke(members[Math.Clamp(chosen, 0, members.Count - 1)]); e.Handled = true; return; }
+        if (!CanMove(e.KeyCode)) return;
+        chosen += e.KeyCode switch { Keys.Left => -1, Keys.Right => 1, Keys.Up => -Columns, _ => Columns };
+        var card = CardBounds(chosen);
+        if (card.Top < HeaderHeight) scroll = Math.Max(0, scroll + card.Top - HeaderHeight);
+        else if (card.Bottom > ClientSize.Height) scroll = Math.Min(Math.Max(0, ContentHeight - ClientSize.Height), scroll + card.Bottom - ClientSize.Height);
+        Invalidate(); e.Handled = true;
+    }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); chosen = Math.Clamp(chosen, 0, Math.Max(0, members.Count - 1)); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     protected override void Dispose(bool disposing)
     {
         if (disposing) { lookups?.Cancel(); lookups?.Dispose(); photos.Dispose(); tip.Dispose(); nameFont.Dispose(); roleFont.Dispose(); headerFont.Dispose(); }
@@ -340,7 +366,16 @@ internal sealed class WindowControlButton : ModernButton
 }
 
 // Virtual cards with lazy artwork: only visible items request thumbnails.
-internal sealed class ChannelGrid : Control
+/// <summary>
+/// A control that moves its own selection with the arrow keys (a grid, list or strip). The controller sends it the
+/// arrow while it can still move that way; at its edge the controller moves focus to the next control on screen.
+/// </summary>
+internal interface IArrowNavigable
+{
+    bool CanMove(Keys direction);
+}
+
+internal sealed class ChannelGrid : Control, IArrowNavigable
 {
     private List<ChannelItem> items = new();
     // Large enough for sharp portrait posters; capacity keeps memory bounded (~100 MB worst case).
@@ -489,6 +524,17 @@ internal sealed class ChannelGrid : Control
         if (e.Button == MouseButtons.Right) FavoriteRequested?.Invoke(items[selected]);
         else if (e.Button == MouseButtons.Left) PlayRequested?.Invoke(items[selected]);
     }
+    /// <summary>The cards shown, in order.</summary>
+    public IReadOnlyList<ChannelItem> Items => items;
+    // Left always has somewhere to go (the first column hands over to the section menu).
+    public bool CanMove(Keys direction) => items.Count > 0 && (selected < 0 || direction switch
+    {
+        Keys.Left => true,
+        Keys.Right => selected + 1 < items.Count,
+        Keys.Up => selected >= Columns,
+        Keys.Down => selected / Columns < (items.Count - 1) / Columns,
+        _ => false,
+    });
     protected override bool IsInputKey(Keys keyData) => keyData is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.PageUp or Keys.PageDown or Keys.Home or Keys.End || base.IsInputKey(keyData);
     protected override void OnKeyDown(KeyEventArgs e)
     {

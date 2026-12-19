@@ -8,6 +8,7 @@ import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { cleanPass } from "../shared/clean-pass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
@@ -173,6 +174,7 @@ const camera = new THREE.PerspectiveCamera(38, 16 / 9, 2, 8000);
 const target = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType, samples: 4 });
 const composer = new EffectComposer(renderer, target);
 composer.addPass(new RenderPass(scene, camera));
+composer.addPass(cleanPass()); // keeps a stray invalid pixel from flashing black blocks through the glow
 const bloom = new UnrealBloomPass(new THREE.Vector2(16, 16), 0.45, 0.5, 0.88);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());

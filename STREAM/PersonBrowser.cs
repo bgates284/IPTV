@@ -150,8 +150,9 @@ internal sealed class PersonHeader : BufferedPanel
 }
 
 // Year, title, kind and character on each row. Rows for titles in the playlist carry an "Open" pill and open on click.
-internal sealed class RoleList : Control
+internal sealed class RoleList : Control, IArrowNavigable
 {
+    public bool CanMove(Keys direction) => rows.Count > 0 && direction switch { Keys.Up => selected > 0, Keys.Down => selected < rows.Count - 1, _ => false };
     private List<(PersonCredit Credit, ChannelItem? Card)> rows = new();
     private readonly RoundedScrollBar scroll = new() { Dock = DockStyle.Right };
     private int hover = -1, selected = -1, wheelDelta;

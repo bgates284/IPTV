@@ -92,7 +92,8 @@ internal abstract class GameBase : Control
         {
             double now = clock.Elapsed.TotalSeconds; float dt = (float)Math.Min(0.05, now - last); last = now;
             if (!Visible) { if (phase == Phase.Playing) Pause(); return; }
-            if (Focused && Form.ActiveForm != null) PollPads(dt);
+            // Controllers work while the app is in front, even if keyboard focus has wandered off the game.
+            if (FindForm() is { } form && Form.ActiveForm == form) PollPads(dt);
             if (phase == Phase.Playing) Step(dt);
             Invalidate();
         };
@@ -150,9 +151,9 @@ internal abstract class GameBase : Control
             padHeld[p] = GamePads.Read(p); // what is still held when play goes on does nothing until it is pressed again
         }
     }
-    private void Begin() { score = 0; newBest = false; Restart(); phase = Phase.Playing; for (int p = 0; p < 2; p++) padHeld[p] = GamePads.Read(p); }
+    private void Begin() { if (!Focused) Focus(); score = 0; newBest = false; Restart(); phase = Phase.Playing; for (int p = 0; p < 2; p++) padHeld[p] = GamePads.Read(p); }
     private void Pause() { if (phase != Phase.Playing) return; ReleasePads(); phase = Phase.Paused; }
-    private void Resume() { phase = Phase.Playing; for (int p = 0; p < 2; p++) padHeld[p] = GamePads.Read(p); }
+    private void Resume() { if (!Focused) Focus(); phase = Phase.Playing; for (int p = 0; p < 2; p++) padHeld[p] = GamePads.Read(p); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Pause(); }
     protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); }
     /// <summary>Maps a point on the control to the game's logical play area.</summary>
@@ -1388,6 +1389,8 @@ internal sealed class GamesMenu : Control
     private readonly IReadOnlyList<GameInfo> games;
     private int selected, hover = -1, scrollY;
     public event Action<GameInfo>? GameChosen;
+    /// <summary>← on the first column: hand over to the section menu (as the library's cards do).</summary>
+    public event Action? LeftEdgeReached;
     public GamesMenu(IReadOnlyList<GameInfo> games)
     {
         this.games = games;
@@ -1477,6 +1480,7 @@ internal sealed class GamesMenu : Control
     private void MoveSelection(Keys key)
     {
         int columns = Grid().Columns;
+        if (key == Keys.Left && selected % columns == 0) { LeftEdgeReached?.Invoke(); return; }
         if (key == Keys.Right) selected = Math.Min(games.Count - 1, selected + 1);
         else if (key == Keys.Left) selected = Math.Max(0, selected - 1);
         else if (key == Keys.Down) selected = Math.Min(games.Count - 1, selected + columns);

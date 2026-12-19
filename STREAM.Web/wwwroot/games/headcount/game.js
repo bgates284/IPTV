@@ -4,6 +4,7 @@
 // maps road z to -z, so the squad runs toward -z.
 import * as THREE from "three";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { cleanPass } from "../shared/clean-pass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
@@ -120,6 +121,7 @@ const camera = new THREE.PerspectiveCamera(55, 16 / 9, 2, 12000);
 const target = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType, samples: 4 });
 const composer = new EffectComposer(renderer, target);
 composer.addPass(new RenderPass(scene, camera));
+composer.addPass(cleanPass()); // keeps a stray invalid pixel from flashing black blocks through the glow
 const bloom = new UnrealBloomPass(new THREE.Vector2(16, 16), 0.55, 0.45, 0.92);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
@@ -657,7 +659,7 @@ function hidePools(kind, from) { for (let i = from; i < pools[kind].length; i++)
 const shield = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 24), new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { time: { value: 0 }, fade: { value: 1 } },
   vertexShader: "varying vec3 vN; varying vec3 vV; varying vec3 vP; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vP = position; vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }",
-  fragmentShader: "uniform float time; uniform float fade; varying vec3 vN; varying vec3 vV; varying vec3 vP; void main(){ float f = pow(1.0 - abs(dot(vN, vV)), 2.2); float band = 0.5 + 0.5 * sin(vP.y * 18.0 - time * 5.0); vec3 c = vec3(0.35, 0.8, 1.0) * (f * 0.6 + band * 0.03); gl_FragColor = vec4(c * fade, 1.0); }",
+  fragmentShader: "uniform float time; uniform float fade; varying vec3 vN; varying vec3 vV; varying vec3 vP; void main(){ float f = pow(clamp(1.0 - abs(dot(vN, vV)), 0.0, 1.0), 2.2); float band = 0.5 + 0.5 * sin(vP.y * 18.0 - time * 5.0); vec3 c = vec3(0.35, 0.8, 1.0) * (f * 0.6 + band * 0.03); gl_FragColor = vec4(c * fade, 1.0); }",
 }));
 shield.visible = false; scene.add(shield);
 

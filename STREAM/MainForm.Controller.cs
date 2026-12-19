@@ -38,13 +38,20 @@ public sealed partial class MainForm
 
     private void PollControllerNavigation()
     {
+        if (padControlsUntil != default && !PadControlsShowing) { padControlsUntil = default; SyncPauseState(); }
         if (GamePads.Count == 0) { padHeld = Pad.None; return; }
         Pad now = ReadAllPads(), pressed = now & ~padHeld;
         padHeld = now;
         var active = ActiveForm;
         if (active == null || IsDisposed) return; // another program is in front
-        // A game reads the controllers itself (Ⓑ on its menus comes back here through its own BackRequested).
-        if (active == this && activeGame != null && gameView.Visible) return;
+        // A game reads the controllers itself (Ⓑ on its menus comes back here through its own BackRequested);
+        // Start and Select together leave it from anywhere, mid-game included.
+        if (active == this && activeGame != null && gameView.Visible)
+        {
+            const Pad leave = Pad.Start | Pad.Select;
+            if ((now & leave) == leave && (pressed & leave) != 0) ShowGamesMenu();
+            return;
+        }
 
         // One direction at a time, repeating while held (like a held arrow key).
         Pad dirs = now & Pad.Directions, step = Pad.None;
@@ -72,33 +79,144 @@ public sealed partial class MainForm
         if (pressed.HasFlag(Pad.Select) && current != null) { ToggleImmersive(); return; }
         if (pressed.HasFlag(Pad.Start) && current != null) { pause.PerformClick(); return; }
         if (onGamesMenu) return;
-        if (step != Pad.None)
-        {
-            // Nothing focused yet (or focus on the window itself): the first press lands on the content.
-            if (ActiveControl == null || ActiveControl == library) { FocusContent(); return; }
-            SendKey(ArrowFor(step));
-        }
-        if (pressed.HasFlag(Pad.A)) { if (ActiveControl == null) FocusContent(); else SendKey(Keys.Enter); }
+        if (step != Pad.None) PadMove(step);
+        if (pressed.HasFlag(Pad.A)) { if (FocusedControl() == null) FocusContent(); else SendKey(Keys.Enter); }
         if (pressed.HasFlag(Pad.X) && grid.ContainsFocus) SendKey(Keys.F);
         if (pressed.HasFlag(Pad.Y) && searchBox.Visible) { search.Focus(); search.SelectAll(); }
     }
 
+    // ---- Moving around --------------------------------------------------------------------------------------
+    // A control that moves its own selection (the cards, the cast, the episodes, a person's roles, the section menu,
+    // a text box's caret, a web page) gets the arrow while it can still move that way. Otherwise focus goes to the
+    // nearest control on screen in that direction, so every button, list and box on a page can be reached.
+    private void PadMove(Pad step)
+    {
+        var focused = FocusedControl();
+        if (focused == null || focused == library || focused == this) { FocusContent(); return; }
+        Keys key = ArrowFor(step);
+        if (HandlesArrow(focused, key)) { SendKey(key); return; }
+        if (MoveFocus(focused, key)) return;
+        if (key == Keys.Left) FocusMenu(); // nothing further left on the page: the section menu
+    }
+
+    private bool HandlesArrow(Control c, Keys key) => c switch
+    {
+        IArrowNavigable list => list.CanMove(key),
+        DataGridView table => key switch
+        {
+            Keys.Up => (table.CurrentCell?.RowIndex ?? 0) > 0,
+            Keys.Down => (table.CurrentCell?.RowIndex ?? 0) < table.RowCount - 1,
+            _ => false,
+        },
+        TextBoxBase box => key switch
+        {
+            Keys.Left => box.SelectionStart > 0 || box.SelectionLength > 0,
+            Keys.Right => box.SelectionStart + box.SelectionLength < box.TextLength,
+            _ => false,
+        },
+        ListBox or ComboBox => key is Keys.Up or Keys.Down,
+        Microsoft.Web.WebView2.WinForms.WebView2 => true, // Music and YouTube pages move with their own keys (Ⓑ leaves)
+        ModernButton b when nav.ContainsValue(b) => key is Keys.Up or Keys.Down or Keys.Right, // the section menu
+        _ => false,
+    };
+
+    // The control that has the keyboard: the innermost one, including a web page's window inside its WebView2.
+    private Control? FocusedControl()
+    {
+        var handle = GetFocus();
+        var c = handle == IntPtr.Zero ? null : Control.FromChildHandle(handle);
+        return c != null && c.FindForm() == this ? c : null;
+    }
+
+    // Spatial focus: of the controls that take focus and are on screen, the nearest one in the direction pressed
+    // (lined-up ones first). Returns false if there is none.
+    private bool MoveFocus(Control from, Keys key)
+    {
+        var a = from.RectangleToScreen(from.ClientRectangle);
+        var area = playback.Visible && !library.Visible ? (Control)playback : library;
+        var screen = RectangleToScreen(ClientRectangle);
+        Control? best = null; double bestScore = double.MaxValue;
+        foreach (var c in Focusable(area).Concat(sidebar.Visible ? Focusable(sidebar) : Enumerable.Empty<Control>()))
+        {
+            if (c == from || c.Contains(from) || from.Contains(c)) continue;
+            var b = c.RectangleToScreen(c.ClientRectangle);
+            if (b.Width <= 0 || b.Height <= 0 || !b.IntersectsWith(screen)) continue;
+            double ax = a.Left + a.Width / 2.0, ay = a.Top + a.Height / 2.0;
+            bool ahead = key switch { Keys.Right => b.Left >= ax, Keys.Left => b.Right <= ax, Keys.Down => b.Top >= ay, _ => b.Bottom <= ay };
+            if (!ahead) continue;
+            double along = key switch { Keys.Right => b.Left - a.Right, Keys.Left => a.Left - b.Right, Keys.Down => b.Top - a.Bottom, _ => a.Top - b.Bottom };
+            double across = key is Keys.Left or Keys.Right
+                ? Math.Max(0, Math.Max(a.Top - b.Bottom, b.Top - a.Bottom))
+                : Math.Max(0, Math.Max(a.Left - b.Right, b.Left - a.Right));
+            double score = Math.Max(0, along) + across * 3 + Math.Abs(key is Keys.Left or Keys.Right ? (b.Top + b.Height / 2.0) - ay : (b.Left + b.Width / 2.0) - ax) * 0.05;
+            if (score < bestScore) { bestScore = score; best = c; }
+        }
+        if (best == null) return false;
+        if (best is ModernButton button) button.KeyboardFocus = true;
+        best.Focus();
+        return true;
+    }
+
+    // Controls the controller can land on: buttons, boxes, lists and the app's own grids and strips that are showing.
+    private static IEnumerable<Control> Focusable(Control root)
+    {
+        foreach (Control c in root.Controls)
+        {
+            if (!c.Visible || !c.Enabled) continue;
+            bool takes = c.CanSelect && c.TabStop && c is ModernButton or ButtonBase or TextBoxBase or ListControl or DataGridView or IArrowNavigable or GamesMenu or Microsoft.Web.WebView2.WinForms.WebView2;
+            if (takes) yield return c;
+            if (!takes || c is not (IArrowNavigable or DataGridView or Microsoft.Web.WebView2.WinForms.WebView2))
+                foreach (var inner in Focusable(c)) yield return inner;
+        }
+    }
+
+    // ---- Watching ---------------------------------------------------------------------------------------------
+    // ← → skip 10 s, L1 / R1 skip a minute (Live TV: previous / next channel), ↑ ↓ volume, Ⓐ or ☰ play / pause, Ⓑ stop
+    // and go back, Ⓧ favorite, ⋯ full screen. In full screen the controls show for a moment after a skip.
+    private DateTime padControlsUntil;
     private void WatchingPad(Pad pressed, Pad step)
     {
         if (pressed.HasFlag(Pad.B)) { PadBack(); return; }
         if (pressed.HasFlag(Pad.A) || pressed.HasFlag(Pad.Start)) { pause.PerformClick(); return; }
         if (pressed.HasFlag(Pad.Select) && current != null) { ToggleImmersive(); return; }
-        if (pressed.HasFlag(Pad.X) && favorite.Visible) { favorite.PerformClick(); return; }
-        if (step is Pad.Left or Pad.Right && player.IsSeekable && player.Length > 0)
+        if (pressed.HasFlag(Pad.X) && current != null) { ToggleFavorite(current); return; }
+        bool seekable = player.IsSeekable && player.Length > 0;
+        if (pressed.HasFlag(Pad.L1) || pressed.HasFlag(Pad.R1))
         {
-            long to = Math.Clamp(player.Time + (step == Pad.Right ? 10_000 : -10_000), 0, Math.Max(0, player.Length - 1000));
-            player.Time = to;
+            int by = pressed.HasFlag(Pad.R1) ? 1 : -1;
+            if (seekable) SkipBy(by * 60_000);
+            else if (current?.Kind == "Live TV") ZapChannel(by);
+            return;
         }
+        if (step is Pad.Left or Pad.Right && seekable) SkipBy(step == Pad.Right ? 10_000 : -10_000);
         if (step is Pad.Up or Pad.Down)
         {
             volumeSlider.Value = Math.Clamp(volumeSlider.Value + (step == Pad.Up ? 5 : -5), volumeSlider.Minimum, volumeSlider.Maximum);
             player.Volume = volumeSlider.Value;
+            ShowControlsBriefly();
         }
+    }
+    private void SkipBy(long ms)
+    {
+        player.Time = Math.Clamp(player.Time + ms, 0, Math.Max(0, player.Length - 1000));
+        ShowControlsBriefly();
+        UpdatePlayback(); // the time and the bar (and the pause card's) follow straight away
+    }
+    private void ShowControlsBriefly()
+    {
+        if (!immersive) return;
+        padControlsUntil = DateTime.UtcNow + TimeSpan.FromSeconds(2.5);
+        SyncPauseState();
+    }
+    private bool PadControlsShowing => DateTime.UtcNow < padControlsUntil;
+    // Live TV: the channel before or after this one in the list it was picked from.
+    private void ZapChannel(int by)
+    {
+        var list = grid.Items.Where(c => c.Kind == "Live TV").ToList();
+        int at = current == null ? -1 : list.IndexOf(current);
+        if (at < 0 || list.Count < 2) return;
+        Play(list[(at + by + list.Count) % list.Count]);
+        ShowControlsBriefly();
     }
 
     // Settings, Themes and the other dialogs: the D-pad walks through their controls the way Tab does.
@@ -170,4 +288,6 @@ public sealed partial class MainForm
     private struct INPUT { public uint type; public KEYBDINPUT ki; private readonly long pad1; }
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint count, INPUT[] inputs, int size);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetFocus();
 }
