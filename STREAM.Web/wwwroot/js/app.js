@@ -6,7 +6,7 @@ import { Player } from "./player.js";
 import { STYLES, STYLE_NAMES, Visualizer } from "./visualizer.js";
 import { Details } from "./details.js";
 import { GAMES, GameRunner, best, drawPreview, loadGames, submit } from "./games.js";
-import { createPads } from "../games/shared/pads.js";
+import { createPads, leadPressed } from "../games/shared/pads.js";
 import { openSettings, openThemes } from "./dialogs.js";
 import * as dirs from "./directories.js";
 import * as theme from "./theme.js";
@@ -46,7 +46,7 @@ let currentDetails = null;
 // ---- Components -----------------------------------------------------------------------------------------
 theme.apply(theme.find(settings.themeName, settings.customThemes));
 const grid = new CardGrid($("grid"), {
-  onPlay: selectCard, onLeftEdge: focusMenu,
+  onPlay: selectCard, onLeftEdge: focusMenu, onTopEdge: focusLists,
   // A long press gives no other sign it worked, so say what changed.
   onFavorite: (item, byTouch) => { toggleFavorite(item); if (byTouch && item.kind !== "Folder") toast(item.favorite ? `★  Added ${item.name} to Favorites` : `Removed ${item.name} from Favorites`); },
 });
@@ -143,12 +143,12 @@ function updateShelfHeader() {
   else if (view === "Radio") grid.emptyMessage = radioLoading ? "Loading radio stations…" : search.value.trim() ? "No stations found. Try a station name, a genre such as jazz, or a city." : "Radio stations are unavailable right now. Check your connection and open Radio again.";
   else if (view === "Favorites") {
     const kind = { [FAV_MOVIES]: "movies", [FAV_SHOWS]: "shows", [FAV_LIVE]: "channels or stations" }[favoriteKind] ?? "items";
-    grid.emptyMessage = `No favorite ${kind} yet. Right-click a card, or use Add to Favorites on its details page.`;
+    grid.emptyMessage = `No favorite ${kind} yet. Right-click a card, press Ⓧ on a controller (C-left on an N64 one), or use Add to Favorites on its details page.`;
   } else {
     const noun = view === "Movies" ? "movies" : "shows";
     grid.emptyMessage = !shelvesVisible() || shelf === SHELF_ALL ? (channels.length ? DEFAULT_EMPTY : loadVersion ? "Loading your playlist…" : DEFAULT_EMPTY)
       : shelf === SHELF_RECENT ? `No recently watched ${noun} yet. Anything you start watching appears here, even after closing the browser.`
-        : `No favorite ${noun} yet. Right-click a card, or use Add to Favorites on its details page.`;
+        : `No favorite ${noun} yet. Right-click a card, press Ⓧ on a controller (C-left on an N64 one), or use Add to Favorites on its details page.`;
   }
 }
 
@@ -875,6 +875,7 @@ let menuRepeat = 0, menuLast = 0;
   const dt = Math.min(0.1, (now - menuLast) / 1000 || 0); menuLast = now;
   const states = menuPads(); // read every frame, so a press made elsewhere is not seen as new here
   if ($("games-menu-view").hidden || $("games-menu").offsetParent === null || !document.hasFocus() || document.activeElement !== $("games-menu")) return;
+  leadPressed(states);
   for (const s of states) if (s.pressed("a") || s.pressed("start")) { launchGame(menuGames[gameSelected]); return; }
   const held = (n) => states.some((s) => s.held[n]), dir = held("right") ? "ArrowRight" : held("left") ? "ArrowLeft" : held("down") ? "ArrowDown" : held("up") ? "ArrowUp" : null;
   if (!dir) { menuRepeat = 0; return; }
@@ -886,7 +887,7 @@ let menuRepeat = 0, menuLast = 0;
 // ---- Controllers: the whole app ---------------------------------------------------------------------------
 // Either controller runs the app, as the keyboard does:
 //   Browsing  D-pad / left stick move · Ⓐ open · Ⓑ back (and to the menu) · Ⓧ favorite · Ⓨ search
-//             L1 / R1 previous / next section · ⋯ expand the player · ☰ play / pause what is playing
+//             L1 / R1 previous / next section · ⋯ next list (All, Recently watched, Favorites) · ☰ play / pause what is playing
 //   Watching  ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · Ⓨ audio & subtitles · ⋯ expand
 //   Dialogs   D-pad moves between controls · Ⓐ press · Ⓑ close
 // Games (and the focused games list) read the controllers themselves; Start + Select together leave a game.
@@ -932,6 +933,15 @@ function padBack() {
   if (document.activeElement === search && search.value) { search.value = ""; applyFilters(); return; }
   focusMenu();
 }
+/** Up from the cards goes to the lists (All, Recently watched, Favorites), where there are any. */
+function focusLists() { const list = $("toggles").querySelector(".active"); list?.focus(); return !!list; }
+// ⋯ in the library: the next list (All, Recently watched, Favorites; or the kinds in Favorites).
+function nextList() {
+  if (details.visible || $("library-view").hidden) return;
+  const count = shelvesVisible() ? toggleDefs.shelves.length : view === "Favorites" ? toggleDefs.favorites.length : 0; if (!count) return;
+  const buttons = [...$("toggles").children].slice(0, count);
+  buttons[(buttons.findIndex((b) => b.classList.contains("active")) + 1) % count].click();
+}
 function stepSection(by) {
   const order = [...navButtons.keys()].filter((n) => n !== "Settings" && navButtons.get(n).offsetParent !== null);
   const at = order.indexOf(view); if (at < 0) return;
@@ -951,6 +961,7 @@ function stepSection(by) {
     else if (held("start") && (pressed("l1") || pressed("r1"))) stepSection(pressed("l1") ? -1 : 1);
     return;
   }
+  leadPressed(states); // whoever goes on to start a game is its player 1
   // One direction at a time, repeating while held.
   const dirNow = held("up") ? "ArrowUp" : held("down") ? "ArrowDown" : held("left") ? "ArrowLeft" : held("right") ? "ArrowRight" : null;
   let step = null;
@@ -994,10 +1005,11 @@ function stepSection(by) {
   if (step) {
     const el = document.activeElement;
     if (!el || el === document.body) focusContent();
-    else if (!sendKey(step, el)) moveFocus(step);
+    else if (!sendKey(step, el) && !(step === "ArrowUp" && grid.el.contains(el) && focusLists())) moveFocus(step);
   }
   if (pressed("a")) padActivate();
-  if (pressed("x")) sendKey("f");
+  if (pressed("x")) { if (details.visible) details.favorite?.click(); else sendKey("f"); }
+  if (pressed("select")) nextList();
   if (pressed("y")) { search.focus(); search.select(); }
 })(performance.now());
 // A game with a page of its own (Still Life, Headcount, Rebound and Showdown, in 3D) runs in a frame; it reports scores and asks to go back by message.

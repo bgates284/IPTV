@@ -43,6 +43,8 @@ public sealed partial class MainForm
         if (GamePads.Count == 0) { padHeld = Pad.None; return; }
         Pad now = ReadAllPads(), pressed = now & ~padHeld;
         padHeld = now;
+        ShowPadHint();
+        if (activeGame == null && ActiveForm != null) GamePads.LeadWithPressed();
         var active = ActiveForm;
         if (active == null || IsDisposed) return; // another program is in front
         // A game reads the controllers itself (Ⓑ on its menus comes back here through its own BackRequested);
@@ -86,13 +88,37 @@ public sealed partial class MainForm
         if (pressed.HasFlag(Pad.L1)) { StepSection(-1); return; }
         if (pressed.HasFlag(Pad.R1)) { StepSection(1); return; }
         if (pressed.HasFlag(Pad.B)) { PadBack(); return; }
-        if (pressed.HasFlag(Pad.Select) && current != null) { ToggleImmersive(); return; }
+        if (pressed.HasFlag(Pad.Select)) { if (current != null) ToggleImmersive(); else NextList(); return; }
         if (pressed.HasFlag(Pad.Start) && current != null) { TogglePause(); return; }
         if (onGamesMenu) return;
         if (step != Pad.None) PadMove(step);
         if (pressed.HasFlag(Pad.A)) { if (FocusedControl() == null) FocusContent(); else SendKey(Keys.Enter); }
-        if (pressed.HasFlag(Pad.X) && grid.ContainsFocus) SendKey(Keys.F);
+        if (pressed.HasFlag(Pad.X))
+        {
+            if (movieBrowser.Visible && movieBrowser.Current is { } movie) ToggleFavorite(movie);
+            else if (seriesBrowser.Visible && seriesBrowser.Current is { } show) ToggleFavorite(show);
+            else if (grid.ContainsFocus) SendKey(Keys.F);
+        }
         if (pressed.HasFlag(Pad.Y) && searchBox.Visible) { search.Focus(); search.SelectAll(); }
+    }
+
+    // ⋯ in the library: the next list (All, Recently watched, Favorites; or the kinds in Favorites).
+    private ModernButton? ActiveList => HeaderToggles.FirstOrDefault(b => b.Visible && b.Active);
+    private void NextList()
+    {
+        if (!grid.Visible || !libraryHeader.Visible) return;
+        var lists = ShelvesVisible ? shelfButtons.Values.ToList() : view == "Favorites" ? favoriteKindButtons.Values.ToList() : new();
+        if (lists.Count > 0) lists[(lists.FindIndex(b => b.Active) + 1) % lists.Count].PerformClick();
+    }
+
+    // With a controller connected, the note under the section menu says what its buttons do, by the names on it.
+    private string FavoriteHow => GamePads.Count == 0 ? "Right-click a card" : $"Press {(GamePads.N64InHand ? "C-left" : "Ⓧ")} on a card";
+    private void ShowPadHint()
+    {
+        bool n64 = GamePads.N64InHand;
+        string text = n64 ? "CONTROLLER\nC-left  Favorite\nC-down  Next list\nC-up  Search" : "CONTROLLER\nⓍ  Favorite\n⋯  Next list\nⓎ  Search";
+        if (sidebarHint.Text == text) return;
+        sidebarHint.Text = text; UpdateShelfHeader();
     }
 
     // ---- Moving around --------------------------------------------------------------------------------------
@@ -105,6 +131,8 @@ public sealed partial class MainForm
         if (focused == null || focused == library || focused == this) { FocusContent(); return; }
         Keys key = ArrowFor(step);
         if (HandlesArrow(focused, key)) { SendKey(key); return; }
+        // Up from the cards goes to the lists (All, Recently watched, Favorites) rather than whatever is right above.
+        if (focused == grid && key == Keys.Up && ActiveList is { } list) { list.KeyboardFocus = true; list.Focus(); return; }
         if (MoveFocus(focused, key)) return;
         if (key == Keys.Left) FocusMenu(); // nothing further left on the page: the section menu
     }

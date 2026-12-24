@@ -21,7 +21,7 @@ internal enum Pad
 /// <summary>
 /// Game controllers, wired or Bluetooth, through Windows.Gaming.Input. Xbox-style pads are read through Gamepad;
 /// anything else through RawGameController: the Stadia and Nintendo 64 controllers by their own layouts (below), others
-/// as buttons 0–3 A B X Y, 4–5 L1 R1, 9 Start, 10 Select, a D-pad switch and the left stick on axes 0 and 1. Controllers are numbered in the order they were connected: the first is player 1.
+/// as buttons 0–3 A B X Y, 4–5 L1 R1, 9 Start, 10 Select, a D-pad switch and the left stick on axes 0 and 1. The one that starts a game is player 1 (<see cref="LeadWithPressed"/>).
 /// </summary>
 internal static class GamePads
 {
@@ -88,6 +88,20 @@ internal static class GamePads
         }
     }
 
+    /// <summary>The controller pressed last is a Nintendo 64 one, so what the app says about buttons should use its names.</summary>
+    public static bool N64InHand { get; private set; }
+
+    /// <summary>Makes the controller being pressed player 1. The app does this until a game starts, so whoever starts it is its player 1.</summary>
+    public static void LeadWithPressed()
+    {
+        for (int i = 0; i < Count; i++)
+        {
+            if (Read(i) == Pad.None) continue;
+            if (i > 0) lock (slots) if (i < slots.Count) { var s = slots[i]; slots.RemoveAt(i); slots.Insert(0, s); }
+            return;
+        }
+    }
+
     /// <summary>How many controllers are connected.</summary>
     public static int Count { get { Start(); lock (slots) return slots.Count; } }
 
@@ -109,9 +123,11 @@ internal static class GamePads
             if (s.Xbox != null)
             {
                 var r = s.Xbox.GetCurrentReading();
+                if (r.Buttons != GamepadButtons.None) N64InHand = false;
                 return new PadState(ReadXbox(r), (float)r.LeftThumbstickX, (float)-r.LeftThumbstickY, (float)r.RightThumbstickX, (float)-r.RightThumbstickY, (float)r.LeftTrigger, (float)r.RightTrigger);
             }
             var buttons = ReadRaw(s);
+            if (buttons != Pad.None) N64InHand = IsN64(s.Raw);
             // HID order: X Y (left stick), Z Rz (right stick), then the accelerator and brake (right and left triggers).
             float Axis(int i) => s.AxesLive && i < s.Axes.Length ? (float)(s.Axes[i] * 2 - 1) : 0;
             float Trigger(int i) => s.AxesLive && i < s.Axes.Length ? (float)Math.Clamp(s.Axes[i], 0, 1) : 0;

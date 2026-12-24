@@ -11,8 +11,8 @@ const META = 56, LONG_PRESS_MS = 500;
 const hasStar = (item) => item.kind === "Live TV" || item.kind === "Radio";
 
 export class CardGrid {
-  constructor(element, { onPlay, onFavorite, onLeftEdge }) {
-    this.el = element; this.onPlay = onPlay; this.onFavorite = onFavorite; this.onLeftEdge = onLeftEdge;
+  constructor(element, { onPlay, onFavorite, onLeftEdge, onTopEdge }) {
+    this.el = element; this.onPlay = onPlay; this.onFavorite = onFavorite; this.onLeftEdge = onLeftEdge; this.onTopEdge = onTopEdge;
     this.items = []; this.selected = 0; this.posterMode = false; this.emptyMessage = DEFAULT_EMPTY; this.server = false;
     /** The items are in A to Z order: show the letter rail beside the list. */
     this.alphabetical = false;
@@ -150,6 +150,7 @@ export class CardGrid {
     const moves = { ArrowRight: 1, ArrowDown: cols, ArrowUp: -cols, PageDown: cols * rowsVisible, PageUp: -cols * rowsVisible };
     if (e.key === "ArrowLeft") {
       if (this.selected % cols === 0) { this.onLeftEdge?.(); } else this.select(this.selected - 1);
+    } else if (e.key === "ArrowUp" && this.selected < cols) { if (!this.onTopEdge?.()) return; // out of the cards, to what is above
     } else if (e.key in moves) this.select(this.selected + moves[e.key]);
     else if (e.key === "Home") this.select(0);
     else if (e.key === "End") this.select(this.items.length - 1);

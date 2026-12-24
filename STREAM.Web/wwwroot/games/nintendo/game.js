@@ -4,7 +4,7 @@
 // opens itself again for the one chosen. It is shared: in the desktop app (WebGameHost) the app lists the games and
 // serves the folder; in the web app its server does (/api/roms).
 // Progress is kept in this browser: where you left off, one save of your own per game, and the games' battery saves.
-import { createPads } from "../shared/pads.js";
+import { createPads, leadPressed, setLead } from "../shared/pads.js";
 import { start } from "./engine.js";
 import { SYSTEMS } from "./systems.js";
 
@@ -152,17 +152,26 @@ function render(focus = true) {
   }));
   $("grid").replaceChildren(...shown.map(card)); $("grid").hidden = !shown.length; $("empty").hidden = !!shown.length;
   if (!shown.length) $("empty").textContent = !games.length ? `No ${SYSTEM.console} games were found. Put them in a folder named ${system} in the Games folder of your Windows user folder, then open ${SYSTEM.title} again.`
-    : words.length ? "No games match that search." : tab === "recent" ? "Games you play appear here." : "No favorites yet. Press Ⓧ on a game, or right-click it.";
+    : words.length ? "No games match that search." : tab === "recent" ? "Games you play appear here." : `No favorites yet. Press ${names().favorite} on a game, or right-click it.`;
   $("count").textContent = shown.length === 1 ? "1 game" : shown.length + " games";
-  if (focus) focusCard();
+  if (focus) { if (shown.length) focusCard(); else focusTabs(); }
 }
+// The buttons above the games: back to the consoles, and the lists (All, Recent, Favorites). Up from the first row reaches them.
+const headerButtons = () => (choosing ? [] : [$("home"), ...$("tabs").children].filter((b) => !b.hidden));
+const inHeader = () => headerButtons().includes(document.activeElement);
+function focusTabs() { if (!choosing && !$("library").hidden) $("tabs").querySelector("[aria-pressed=true]")?.focus(); }
 function showTab(id) { tab = id; selected = 0; render(); }
 function focusCard() { const el = $("grid").children[selected]; if (el && !$("library").hidden) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: "nearest" }); } }
 function columns() { const c = $("grid").children; let n = 1; while (n < c.length && c[n].offsetTop === c[0].offsetTop) n++; return n; }
 function move(dir) {
-  if (!shown.length) return;
+  if (inHeader()) {
+    if (dir === "down") focusCard();
+    else if (dir !== "up") { const all = headerButtons(); all[all.indexOf(document.activeElement) + (dir === "left" ? -1 : 1)]?.focus(); }
+    return;
+  }
+  if (!shown.length) { if (dir === "up") focusTabs(); return; }
   const by = dir === "left" ? -1 : dir === "right" ? 1 : dir === "up" ? -columns() : columns();
-  if (dir === "up" && selected + by < 0) return;
+  if (dir === "up" && selected + by < 0) { focusTabs(); return; }
   selected = Math.max(0, Math.min(shown.length - 1, selected + by)); focusCard();
 }
 const letterOf = (g) => { if (choosing) return g.id; const c = (g.name[0] ?? "").toUpperCase(); return c >= "A" && c <= "Z" ? c : "#"; };
@@ -175,8 +184,9 @@ function jumpLetter(by) {
   if (by < 0) { const l = letterOf(shown[i]); while (i > 0 && letterOf(shown[i - 1]) === l) i--; } // to the first of that letter
   selected = i; focusCard();
 }
-function toggleFavorite() {
-  const game = shown[selected]; if (!game || choosing) return;
+const favoriteItem = (game, then) => [favorites.includes(game.id) ? "★ Remove from favorites" : "☆ Add to favorites", () => { then?.(); toggleFavorite(game); }];
+function toggleFavorite(game = shown[selected]) {
+  if (!game || choosing) return;
   const had = favorites.includes(game.id);
   favorites = had ? favorites.filter((f) => f !== game.id) : [...favorites, game.id];
   localStorage.setItem(system + "-favorites", JSON.stringify(favorites)); render(); toast(had ? "Removed from favorites" : "Added to favorites");
@@ -194,15 +204,18 @@ async function openGame(game) {
   busy = false;
   if (!auto) { play(game); return; }
   showMenu(game.name, "You were playing this " + ago(auto.at) + ".", [
-    ["Continue", () => play(game, auto.state)], ["Start over", () => play(game)], ["Back to the games", () => {}]], () => focusCard());
+    ["Continue", () => play(game, auto.state)], ["Start over", () => play(game)], favoriteItem(game), ["Back to the games", () => {}]], () => focusCard());
 }
 function ago(at) {
   const m = Math.round((Date.now() - at) / 60000);
   return m < 2 ? "a moment ago" : m < 60 ? m + " minutes ago" : m < 120 ? "an hour ago" : m < 1440 ? Math.round(m / 60) + " hours ago" : "on " + new Date(at).toLocaleDateString();
 }
 
+// Player 1 is the controller that opened the game; opened with the mouse or the keyboard, the first one pressed in it.
+let padAt = -Infinity, unclaimed = false;
 async function play(game, state) {
   if (busy || now) return;
+  unclaimed = performance.now() - padAt > 1500;
   busy = true;
   $("library").hidden = true; $("play").hidden = false; hint("Loading " + game.name + "…", 0);
   const canvas = document.createElement("canvas"); canvas.tabIndex = 0; canvas.setAttribute("aria-label", game.name); $("screen").replaceChildren(canvas);
@@ -320,11 +333,13 @@ async function openGameMenu() {
   emulator.pause();
   const mine = await load(game.id + "|save");
   busy = false;
-  const resume = () => { emulator.resume(); wakeSound(); $("screen").firstChild?.focus(); };
+  const others = readPads(), resume = () => { emulator.resume(); wakeSound(); $("screen").firstChild?.focus(); };
   showMenu(game.name, mine ? "Your save is from " + new Date(mine.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) + "." : "STREAM remembers where you leave off; Save here keeps a spot of your own.", [
     ["Resume", resume],
     ["Save here", async () => { resume(); if (keeping) await keeping; try { const { state } = await emulator.saveState(); await save(game.id + "|save", { state, at: Date.now() }); toast("Saved"); } catch (e) { console.error(e); toast("This game can't be saved."); } }],
     ...(mine ? [["Load your save", async () => { resume(); if (keeping) await keeping; try { await emulator.loadState(mine.state); toast("Loaded"); } catch (e) { console.error(e); toast("That save couldn't be loaded."); } }]] : []),
+    favoriteItem(game, resume),
+    ...(others[1]?.connected ? [["Swap controllers (players 1 and 2)", () => { setLead(others[1].index); unclaimed = false; resume(); toast("Controllers swapped"); }]] : []),
     ["Restart the game", () => { resume(); emulator.restart(); }],
     ["Sound: " + (muted ? "off" : "on"), () => { muted = !muted; localStorage.setItem("nes-muted", muted ? "1" : "0"); if (volume) volume.gain.value = muted ? 0 : 1; resume(); toast("Sound " + (muted ? "off" : "on")); }],
     [fullScreen ? "Leave full screen" : "Full screen", () => { resume(); setFullScreen(!fullScreen); }],
@@ -386,13 +401,37 @@ addEventListener("keydown", (e) => {
   if (e.key === "Escape") { e.preventDefault(); if (typing && $("search").value) { $("search").value = ""; render(false); } else back(); return; }
   if (typing && (e.key === "ArrowDown" || e.key === "Enter")) { e.preventDefault(); focusCard(); return; }
   if (typing || e.ctrlKey || e.altKey || e.metaKey) return;
-  if (DIRS[e.key]) { e.preventDefault(); if (e.key === "ArrowUp" && selected < columns()) $("search").focus(); else move(DIRS[e.key]); }
+  if (DIRS[e.key]) {
+    e.preventDefault();
+    // The lists come first above the games, and the search box after them.
+    const buttons = headerButtons(), at = buttons.indexOf(document.activeElement);
+    if ((e.key === "ArrowUp" && (at >= 0 || (choosing && selected < columns()))) || (e.key === "ArrowRight" && at >= 0 && at === buttons.length - 1)) $("search").focus();
+    else move(DIRS[e.key]);
+  }
   else if (e.key === "/") { e.preventDefault(); $("search").focus(); }
 });
 $("search").addEventListener("input", () => { selected = 0; render(false); });
 
 // ---- Controllers -------------------------------------------------------------------------------------------
 const touched = new Set(); // what fingers press on a touch screen (below)
+// The line under the games names the buttons as they are on the controller in use.
+let n64InHand = null;
+const names = () => (n64InHand ? { favorite: "C-left", list: "C-down", letters: "L R" } : { favorite: "Ⓧ", list: "⋯", letters: "L1 R1" });
+function inHand(states) {
+  const s = states.find((s) => ["a", "b", "x", "y", "l1", "r1", "l2", "r2", "select", "start", "up", "down", "left", "right"].some((b) => s.pressed(b)));
+  if (s) document.body.classList.add("pad");
+  const pad = s ?? (n64InHand === null ? states.find((s) => s.connected) : null);
+  if (!pad || pad.held.n64 === n64InHand) return;
+  n64InHand = !!pad.held.n64; showNames();
+}
+function showNames() {
+  const n = names();
+  document.querySelector("footer").textContent = choosing ? "Controller:  Ⓐ open   ·   Ⓑ back"
+    : `Controller:  Ⓐ play   ·   ${n.favorite}  add to favorites   ·   ${n.list}  All / Recent / Favorites (or up from the top row)   ·   ${n.letters}  previous / next letter   ·   Ⓑ back`;
+  if (!shown.length && tab === "favorites" && !choosing) render(false);
+}
+addEventListener("pointerdown", () => document.body.classList.remove("pad"), true);
+showNames();
 let repeatDir = null, repeatAt = 0;
 function direction(states, time) { // one step per press, then repeating while held
   for (const d of ["up", "down", "left", "right"]) if (states.some((s) => s.pressed(d))) { repeatDir = d; repeatAt = time + 350; return d; }
@@ -404,6 +443,9 @@ function frame(time) {
   nextFrame(frame);
   const states = readPads(), pressedBy = (s, b) => (b.startsWith("select+") ? s.held.select && s.pressed(b.slice(7)) : s.pressed(b)), pressed = (b) => states.some((s) => pressedBy(s, b));
   if (!app && !document.hasFocus()) { releaseAll(); return; }
+  inHand(states);
+  if (!now && !busy && leadPressed(states)) padAt = performance.now();
+  if (now && unclaimed && !paused() && leadPressed(states)) { unclaimed = false; return; }
   // ☰ with L1 or R1 is STREAM's previous or next section: the app moves (and this page pauses as it goes out of sight).
   if (states.some((s) => s.held.start && (s.pressed("l1") || s.pressed("r1")))) { releaseAll(); return; }
   // ☰ and ⋯ together leave: the game for the list, and the list for STREAM's games.
@@ -434,9 +476,10 @@ function frame(time) {
   }
   const d = direction(states, time);
   if (d) move(d);
-  if (pressed("a") || pressed("start")) { if (shown[selected]) openGame(shown[selected]); }
+  if ((pressed("a") || pressed("start")) && inHeader()) document.activeElement.click();
+  else if (pressed("a") || pressed("start")) { if (shown[selected]) openGame(shown[selected]); }
   else if (pressed("b")) back();
-  else if (pressed("x")) toggleFavorite();
+  else if (pressed("x")) { if (!inHeader()) toggleFavorite(); }
   else if (pressed("l1")) jumpLetter(-1);
   else if (pressed("r1")) jumpLetter(1);
   else if (pressed("select") && !choosing) showTab(TABS[(TABS.findIndex(([id]) => id === tab) + 1) % TABS.length][0]);
@@ -498,7 +541,7 @@ async function openConsole() {
   const wanted = alone && games.find((g) => g.id === query.get("play")); if (wanted) openGame(wanted);
 }
 async function openConsoles() {
-  $("tabs").hidden = true; $("search").placeholder = "Search consoles"; document.querySelector("footer").textContent = "Controller: D-pad or stick move · Ⓐ open · Ⓑ back";
+  $("tabs").hidden = true; $("search").placeholder = "Search consoles";
   games = (await loadLibrary("all")).consoles.filter((s) => SYSTEMS[s.id]);
   selected = Math.max(0, games.findIndex((s) => s.id === query.get("last")));
   render();
