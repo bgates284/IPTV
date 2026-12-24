@@ -119,7 +119,16 @@ internal sealed class FirefoxHost : IDisposable
     /// <summary>Pauses the video or music playing in this Firefox, if any, and remembers it for <see cref="ResumeMediaAsync"/>.</summary>
     public async Task PauseMediaAsync()
     {
-        if (!IsRunning) return;
+        pausedSession = null;
+        var session = await FindPlayingAsync();
+        try { if (session != null && await session.TryPauseAsync()) pausedSession = session; }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { }
+    }
+    /// <summary>Whether a video is playing with sound in this Firefox (muted previews have no media controls).</summary>
+    public async Task<bool> IsPlayingAsync() => await FindPlayingAsync() != null;
+    private async Task<GlobalSystemMediaTransportControlsSession?> FindPlayingAsync()
+    {
+        if (!IsRunning) return null;
         var text = new System.Text.StringBuilder(512); GetWindowText(window, text, text.Capacity);
         string title = text.ToString();
         try
@@ -129,6 +138,8 @@ internal sealed class FirefoxHost : IDisposable
             foreach (var session in manager.GetSessions())
             {
                 if (session.GetPlaybackInfo()?.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) continue;
+                // STREAM's own Music player, which may be playing the very song whose video is open here.
+                if ((session.SourceAppUserModelId ?? "").Contains("msedgewebview2", StringComparison.OrdinalIgnoreCase)) continue;
                 var props = await session.TryGetMediaPropertiesAsync();
                 playing.Add((session, props?.Title ?? ""));
             }
@@ -136,11 +147,10 @@ internal sealed class FirefoxHost : IDisposable
             // failing that, the only Firefox that is playing.
             static bool IsFirefox(GlobalSystemMediaTransportControlsSession s) => (s.SourceAppUserModelId ?? "") is var id && (id.Contains("firefox", StringComparison.OrdinalIgnoreCase) || id.Contains("308046B0AF4A39CB", StringComparison.OrdinalIgnoreCase));
             var firefoxes = playing.Where(p => IsFirefox(p.Session)).ToList();
-            var match = playing.FirstOrDefault(p => p.Title.Length > 3 && title.Contains(p.Title, StringComparison.OrdinalIgnoreCase)).Session
+            return playing.FirstOrDefault(p => p.Title.Length > 3 && title.Contains(p.Title, StringComparison.OrdinalIgnoreCase)).Session
                 ?? (firefoxes.Count == 1 && title.Contains("YouTube", StringComparison.OrdinalIgnoreCase) ? firefoxes[0].Session : null);
-            if (match != null && await match.TryPauseAsync()) pausedSession = match;
         }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { return null; }
     }
     /// <summary>Plays again what <see cref="PauseMediaAsync"/> paused, if it is still paused.</summary>
     public async Task ResumeMediaAsync()

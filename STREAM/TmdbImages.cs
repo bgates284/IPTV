@@ -22,11 +22,17 @@ internal sealed class TmdbImages : IDisposable
     public bool IsConfigured => key().Trim().Length > 0;
 
     /// <summary>Backdrop URL for a title (by IMDb id when known, else by name and year), or "" when there is none.</summary>
-    public async Task<string> Backdrop(string imdbId, string title, string year, bool series, CancellationToken token)
+    public Task<string> Backdrop(string imdbId, string title, string year, bool series, CancellationToken token)
+        // "original" keeps the image's full resolution (usually 1920×1080); the banner never scales it up.
+        => Find("backdrop_path", "original", "", imdbId, title, year, series, token);
+    /// <summary>Poster URL for a title by name and year, or "" when there is none.</summary>
+    public Task<string> Poster(string title, string year, bool series, CancellationToken token)
+        => Find("poster_path", "w500", "poster:", "", title, year, series, token);
+    private async Task<string> Find(string field, string size, string cachePrefix, string imdbId, string title, string year, bool series, CancellationToken token)
     {
         string apiKey = key().Trim();
         if (apiKey.Length == 0) return "";
-        string cacheKey = (series ? "tv:" : "movie:") + (imdbId.Length > 0 ? imdbId : PeopleDirectory.Normalize(title) + ":" + year);
+        string cacheKey = cachePrefix + (series ? "tv:" : "movie:") + (imdbId.Length > 0 ? imdbId : PeopleDirectory.Normalize(title) + ":" + year);
         cache ??= Load();
         if (cache.TryGetValue(cacheKey, out var known)) return known;
 
@@ -34,24 +40,24 @@ internal sealed class TmdbImages : IDisposable
         if (imdbId.Length > 0)
         {
             using var found = await Get($"find/{Uri.EscapeDataString(imdbId)}?external_source=imdb_id", apiKey, token);
-            path = FirstBackdrop(found.RootElement, series ? "tv_results" : "movie_results");
+            path = FirstImage(found.RootElement, series ? "tv_results" : "movie_results", field);
         }
         if (path.Length == 0 && title.Length > 0)
         {
             string query = series ? $"search/tv?query={Uri.EscapeDataString(title)}" + (year.Length == 4 ? "&first_air_date_year=" + year : "")
                 : $"search/movie?query={Uri.EscapeDataString(title)}" + (year.Length == 4 ? "&year=" + year : "");
             using var found = await Get(query, apiKey, token);
-            path = FirstBackdrop(found.RootElement, "results");
+            // A search also returns films that merely sound alike; a poster must be of the film itself.
+            path = FirstImage(found.RootElement, "results", field, field == "poster_path" ? title : "");
         }
-        // "original" keeps the image's full resolution (usually 1920×1080); the banner never scales it up.
-        string url = path.Length > 0 ? "https://image.tmdb.org/t/p/original" + path : "";
+        string url = path.Length > 0 ? $"https://image.tmdb.org/t/p/{size}" + path : "";
         cache[cacheKey] = url;
         try { Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!); await File.WriteAllTextAsync(cachePath, JsonSerializer.Serialize(cache), CancellationToken.None); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         return url;
     }
-    private static string FirstBackdrop(JsonElement root, string list) => root.TryGetProperty(list, out var items) && items.ValueKind == JsonValueKind.Array
-        ? items.EnumerateArray().Select(i => SeriesMetadataClient.Text(i, "backdrop_path")).FirstOrDefault(p => p.StartsWith('/')) ?? ""
+    private static string FirstImage(JsonElement root, string list, string field, string title = "") => root.TryGetProperty(list, out var items) && items.ValueKind == JsonValueKind.Array
+        ? items.EnumerateArray().Where(i => title.Length == 0 || new[] { "title", "original_title", "name", "original_name" }.Any(n => PeopleDirectory.Normalize(SeriesMetadataClient.Text(i, n)) == PeopleDirectory.Normalize(title))).Select(i => SeriesMetadataClient.Text(i, field)).FirstOrDefault(p => p.StartsWith('/')) ?? ""
         : "";
     private async Task<JsonDocument> Get(string path, string apiKey, CancellationToken token)
     {

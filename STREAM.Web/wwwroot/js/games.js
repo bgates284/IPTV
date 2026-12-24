@@ -1038,6 +1038,7 @@ const Showdown = {
   },
 };
 
+export const BUILT_SECTION = "Made for STREAM", CONSOLES_SECTION = "Consoles";
 export const GAMES = [
   { title: "Rally", tagline: "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", help: "↑ ↓  move   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W S", touch: [["▲", "ArrowUp"], ["▼", "ArrowDown"]], create: () => new Rally(), preview: Rally.preview },
   { title: "Stackfall", tagline: "Rotate and drop falling blocks to clear full rows. It gets faster every level.", help: "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): D-pad move, Ⓐ rotate, Ⓧ drop   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D, F rotate, H drop", touch: [["◀", "ArrowLeft"], ["⟳", "ArrowUp"], ["▼", "ArrowDown"], ["▶", "ArrowRight"], ["Drop", " "]], create: () => new Stackfall(), preview: Stackfall.preview },
@@ -1052,6 +1053,53 @@ export const GAMES = [
   { title: "Rebound", tagline: "Neon dodgeball against the Vanguard. Hit them to knock them out, catch their throws to bring a teammate back, block with a ball and charge up a power shot. Win two rounds to take each match.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  throw (hold to power up)   ·   Space or right-click  catch or block   ·   Shift  dodge   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick move, Ⓐ throw (hold), Ⓑ catch, Ⓧ dodge   ·   2 players together: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard arrows, , catch, . throw, / dodge", page: "games/rebound/index.html", preview: Rebound.preview },
   { title: "Showdown", tagline: "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", help: "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block (time it to parry)   ·   U  Overdrive   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick move, Ⓧ punch, Ⓐ kick, Ⓨ special, R2 Overdrive   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the title screen", page: "games/showdown/index.html", preview: Showdown.preview },
 ];
+
+for (const game of GAMES) game.section = BUILT_SECTION;
+
+/**
+ * The consoles' tiles, then the games made for STREAM. The consoles, their help and their pictures are in
+ * games/nintendo/consoles.json (the desktop app draws from it too); with a server, those with no games are left out.
+ */
+export async function loadGames() {
+  let consoles = [];
+  try { consoles = (await (await fetch("games/nintendo/consoles.json")).json()).consoles; } catch { return GAMES; }
+  let counts = null;
+  try { const r = await fetch("api/roms/list?system=all"); if (r.ok) counts = Object.fromEntries((await r.json()).consoles.map((c) => [c.id ?? c.Id, c.count ?? c.Count])); } catch { /* no server: show them all */ }
+  const tiles = [];
+  for (const c of consoles) {
+    const count = counts ? counts[c.id] ?? 0 : -1;
+    if (count === 0) continue;
+    tiles.push({
+      title: c.title, tagline: c.tagline, help: c.help, section: CONSOLES_SECTION,
+      note: count < 0 ? "Your games" : count === 1 ? "1 game" : `${count.toLocaleString()} games`,
+      page: `games/nintendo/index.html?system=${c.id}`,
+      preview: consolePicture(c),
+    });
+  }
+  return [...tiles, ...GAMES];
+}
+
+// The tile's colours, a soft light behind the middle (so dark controllers stand out), and the console's photo
+// (consoles.json), fitted and centred. The photo loads in the background; the tile is drawn again once it has.
+function consolePicture(c) {
+  const photo = new Image(), waiting = new Set();
+  photo.src = `games/nintendo/${c.image}`;
+  photo.addEventListener("load", () => { for (const redraw of waiting) redraw(); waiting.clear(); }, { once: true });
+  const draw = (g, r) => {
+    const back = g.createLinearGradient(r.x, r.y, r.x + r.w * 0.5, r.y + r.h);
+    back.addColorStop(0, c.bg[0]); back.addColorStop(1, c.bg[1]); g.fillStyle = back; g.fillRect(r.x, r.y, r.w, r.h);
+    g.save(); g.translate(r.x + r.w / 2, r.y + r.h / 2); g.scale(r.w * 0.38, r.h * 0.55);
+    const light = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    light.addColorStop(0, "rgba(255,255,255,0.31)"); light.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = light; g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.fill(); g.restore();
+    if (photo.complete && photo.naturalWidth) {
+      const k = Math.min(r.w * 0.84 / photo.naturalWidth, r.h * 0.84 / photo.naturalHeight), w = photo.naturalWidth * k, h = photo.naturalHeight * k;
+      g.imageSmoothingQuality = "high"; g.drawImage(photo, r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h);
+    } else if (!photo.complete) waiting.add(() => draw(g, r));
+  };
+  return draw;
+}
+
 
 /** Runs one game on a canvas: ~60 fps, scaled to fit, paused when hidden or unfocused. */
 export class GameRunner {

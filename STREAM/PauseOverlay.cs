@@ -7,7 +7,8 @@ namespace STREAM;
 internal sealed class PauseOverlay : BufferedPanel
 {
     private readonly ArtworkCache images = new(420, 630, 8, 8 * 1024 * 1024);
-    private string posterUrl = "";
+    private IReadOnlyList<string> posterUrls = Array.Empty<string>();
+    private string posterUrl = ""; // the one being shown
     private string title = "", episodeLine = "", episodeTitle = "";
     private long positionMs, durationMs;
     private Bitmap? backdrop;
@@ -19,10 +20,23 @@ internal sealed class PauseOverlay : BufferedPanel
         images.Changed += () => { if (!IsDisposed) Invalidate(); };
     }
 
-    /// <summary>What to show for the paused item; poster is the best artwork known for it (may be empty).</summary>
-    public void ShowItem(ChannelItem item, string poster, long position, long duration)
+    /// <summary>The artwork known for the item, best first; the first that loads is shown. preload fetches it ahead of a pause.</summary>
+    public void SetPosters(IReadOnlyList<string> urls, bool preload = false)
     {
-        posterUrl = poster; positionMs = position; durationMs = duration;
+        if (!posterUrls.SequenceEqual(urls)) { posterUrls = urls; Invalidate(); }
+        if (preload) foreach (string url in urls) images.Get(url);
+    }
+    private Bitmap? Poster()
+    {
+        // Every address is asked for, so a later one is ready if an earlier one turns out to be missing.
+        Bitmap? first = null;
+        foreach (string url in posterUrls) if (images.Get(url) is { } image && first == null) { first = image; posterUrl = url; }
+        return first;
+    }
+    /// <summary>What to show for the paused item (its artwork is given to <see cref="SetPosters"/>).</summary>
+    public void ShowItem(ChannelItem item, long position, long duration)
+    {
+        images.RetryFailed(); positionMs = position; durationMs = duration;
         if (item.Kind == "Series")
         {
             title = item.SeriesTitle.Length > 0 ? item.SeriesTitle : item.Name;
@@ -46,7 +60,7 @@ internal sealed class PauseOverlay : BufferedPanel
         var g = e.Graphics; float k = DeviceDpi / 96f;
         int w = ClientSize.Width, h = ClientSize.Height;
         if (w <= 0 || h <= 0) return;
-        var poster = images.Get(posterUrl);
+        var poster = Poster();
 
         // Backdrop: the poster blurred across the whole area, darkened so the text stays readable.
         if (poster != null && Backdrop(poster, new Size(w, h)) is Bitmap blurred) g.DrawImageUnscaled(blurred, 0, 0);
@@ -56,27 +70,30 @@ internal sealed class PauseOverlay : BufferedPanel
         g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         // Scale everything to the area, so it looks the same in a small window and full screen.
         float fs = Math.Clamp(Math.Min(w / k / 1100f, h / k / 640f), 0.55f, 1.6f), s = fs * k; // fs for fonts (points), s for pixels
-        int posterH = poster == null ? 0 : (int)Math.Min(h * 0.62f, 440 * s);
-        int posterW = poster == null ? 0 : (int)(posterH * poster.Width / (float)Math.Max(1, poster.Height));
-        int gap = poster == null ? 0 : (int)(44 * s);
+        // Without artwork (still loading, or none anywhere) a card with the title's initials keeps its place.
+        float aspect = poster == null ? 2 / 3f : poster.Width / (float)Math.Max(1, poster.Height);
+        int posterH = (int)Math.Min(h * 0.62f, 440 * s), posterW = (int)(posterH * aspect);
+        if (posterW > w * 0.42f) { posterW = (int)(w * 0.42f); posterH = (int)(posterW / aspect); } // wide artwork
+        int gap = (int)(44 * s);
         int textW = (int)Math.Min(620 * s, w * 0.9f - posterW - gap);
-        bool stacked = textW < 220 * s && poster != null; // very narrow: text under a smaller poster
-        if (stacked) { posterH = (int)(h * 0.38f); posterW = (int)(posterH * poster!.Width / (float)Math.Max(1, poster.Height)); gap = 0; textW = (int)(w * 0.86f); }
+        bool stacked = textW < 220 * s; // very narrow: text under a smaller poster
+        if (stacked) { posterH = (int)(h * 0.38f); posterW = (int)(posterH * aspect); if (posterW > w * 0.86f) { posterW = (int)(w * 0.86f); posterH = (int)(posterW / aspect); } gap = 0; textW = (int)(w * 0.86f); }
 
         using var label = new Font("Segoe UI Semibold", 10f * fs, FontStyle.Bold, GraphicsUnit.Point);
         using var titleFont = new Font("Segoe UI Semibold", 28f * fs, FontStyle.Bold, GraphicsUnit.Point);
         using var lineFont = new Font("Segoe UI", 15f * fs, GraphicsUnit.Point);
         using var smallFont = new Font("Segoe UI", 11f * fs, GraphicsUnit.Point);
+        // Measured for this screen: Font.Height goes by the main display's scaling and clipped the text on others.
+        int LineHeight(Font f) => TextRenderer.MeasureText(g, "Ag", f).Height;
         var flags = TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-        int titleH = Math.Min(TextRenderer.MeasureText(title, titleFont, new Size(textW, int.MaxValue), flags).Height, (int)(titleFont.Height * 2.2f));
-        int lineH = episodeLine.Length > 0 ? lineFont.Height + (int)(4 * s) : 0;
-        int epH = episodeTitle.Length > 0 ? smallFont.Height + (int)(2 * s) : 0;
-        int barBlock = (int)(46 * s), hintH = smallFont.Height;
-        int textH = label.Height + (int)(10 * s) + titleH + (int)(8 * s) + lineH + epH + barBlock + hintH;
+        int titleH = Math.Min(TextRenderer.MeasureText(g, title, titleFont, new Size(textW, int.MaxValue), flags).Height, (int)(LineHeight(titleFont) * 2.2f));
+        int lineH = episodeLine.Length > 0 ? LineHeight(lineFont) + (int)(4 * s) : 0;
+        int epH = episodeTitle.Length > 0 ? LineHeight(smallFont) + (int)(2 * s) : 0;
+        int barBlock = (int)(46 * s), hintH = LineHeight(smallFont);
+        int textH = LineHeight(label) + (int)(10 * s) + titleH + (int)(8 * s) + lineH + epH + barBlock + hintH;
 
         int blockW = stacked ? textW : posterW + gap + textW, blockH = stacked ? posterH + (int)(20 * s) + textH : Math.Max(posterH, textH);
         int x0 = (w - blockW) / 2, y0 = (h - blockH) / 2;
-        if (poster != null)
         {
             var art = stacked ? new Rectangle((w - posterW) / 2, y0, posterW, posterH) : new Rectangle(x0, y0 + (blockH - posterH) / 2, posterW, posterH);
             // A soft shadow, then the poster with rounded corners and a hairline frame.
@@ -84,7 +101,14 @@ internal sealed class PauseOverlay : BufferedPanel
                 using (var shadow = Theme.Round(Rectangle.Inflate(new Rectangle(art.X, art.Y + (int)(6 * s), art.Width, art.Height), (int)(i * 4 * s), (int)(i * 4 * s)), 18 * s))
                 using (var fill = new SolidBrush(Color.FromArgb(18, 0, 0, 0))) g.FillPath(fill, shadow);
             using var path = Theme.Round(art, 12 * s);
-            var clip = g.Clip; g.SetClip(path); g.DrawImage(poster, art); g.Clip = clip;
+            if (poster != null) { var clip = g.Clip; g.SetClip(path); g.DrawImage(poster, art); g.Clip = clip; }
+            else
+            {
+                using var fill = new LinearGradientBrush(art, Theme.Raised, Theme.ArtEnd, 60f); g.FillPath(fill, path);
+                using var initialsFont = new Font("Segoe UI Semibold", 44f * fs, FontStyle.Bold, GraphicsUnit.Point);
+                string initials = string.Concat(title.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => char.IsLetterOrDigit(t[0])).Take(2).Select(t => char.ToUpperInvariant(t[0])));
+                TextRenderer.DrawText(g, initials, initialsFont, art, Theme.Initials, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
             using var pen = new Pen(Color.FromArgb(60, Theme.Text), Math.Max(1f, k)); g.DrawPath(pen, path);
         }
         int tx = stacked ? (w - textW) / 2 : x0 + posterW + gap;
@@ -92,7 +116,7 @@ internal sealed class PauseOverlay : BufferedPanel
 
         // "❚❚ PAUSED" in a small accent pill.
         string paused = "❚❚  PAUSED";
-        var pill = new Size(TextRenderer.MeasureText(paused, label).Width + (int)(18 * s), label.Height + (int)(8 * s));
+        var pill = new Size(TextRenderer.MeasureText(g, paused, label).Width + (int)(18 * s), LineHeight(label) + (int)(8 * s));
         using (var pillPath = Theme.Round(new Rectangle(tx, ty, pill.Width, pill.Height), pill.Height / 2f))
         using (var pillFill = new SolidBrush(Color.FromArgb(48, Theme.Accent)))
         { g.FillPath(pillFill, pillPath); }
@@ -101,8 +125,8 @@ internal sealed class PauseOverlay : BufferedPanel
 
         TextRenderer.DrawText(g, title, titleFont, new Rectangle(tx, ty, textW, titleH), Theme.Text, flags);
         ty += titleH + (int)(8 * s);
-        if (lineH > 0) { TextRenderer.DrawText(g, episodeLine, lineFont, new Rectangle(tx, ty, textW, lineFont.Height), Theme.Mix(Theme.Text, Theme.Accent, 0.35f), TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix); ty += lineH; }
-        if (epH > 0) { TextRenderer.DrawText(g, episodeTitle, smallFont, new Rectangle(tx, ty, textW, smallFont.Height), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix); ty += epH; }
+        if (lineH > 0) { TextRenderer.DrawText(g, episodeLine, lineFont, new Rectangle(tx, ty, textW, LineHeight(lineFont)), Theme.Mix(Theme.Text, Theme.Accent, 0.35f), TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix); ty += lineH; }
+        if (epH > 0) { TextRenderer.DrawText(g, episodeTitle, smallFont, new Rectangle(tx, ty, textW, LineHeight(smallFont)), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix); ty += epH; }
 
         // How far in: a slim bar with the time either side.
         ty += (int)(14 * s);
@@ -114,10 +138,10 @@ internal sealed class PauseOverlay : BufferedPanel
             int done = (int)(barW * Math.Clamp(positionMs / (double)durationMs, 0, 1));
             if (done >= barH) using (var donePath = Theme.Round(new Rectangle(tx, ty, done, barH), barH / 2f)) using (var doneFill = new SolidBrush(Theme.Accent)) g.FillPath(doneFill, donePath);
             string times = $"{WatchHistory.FormatTime(positionMs)}  /  {WatchHistory.FormatTime(durationMs)}   ·   {WatchHistory.FormatTime(durationMs - positionMs)} left";
-            TextRenderer.DrawText(g, times, smallFont, new Rectangle(tx, ty + barH + (int)(6 * s), textW, smallFont.Height), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, times, smallFont, new Rectangle(tx, ty + barH + (int)(6 * s), textW, LineHeight(smallFont)), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
         ty += barBlock - (int)(14 * s) + (int)(8 * s);
-        TextRenderer.DrawText(g, "Space or click to resume", smallFont, new Rectangle(tx, ty, textW, smallFont.Height), Color.FromArgb(170, Theme.Muted), TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, "Space or click to resume", smallFont, new Rectangle(tx, ty, textW, LineHeight(smallFont)), Color.FromArgb(170, Theme.Muted), TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     // A cheap blur: the poster drawn tiny, then stretched across the area with smooth interpolation.

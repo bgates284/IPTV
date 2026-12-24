@@ -22,6 +22,7 @@ const ICONS = {
   recent: "M13 3a9 9 0 0 0-9 9H1l4 4 4-4H6a7 7 0 1 1 2 4.900l-1.400 1.400A9 9 0 1 0 13 3zm-1 5v5l4.300 2.500.700-1.200-3.500-2.100V8z",
   queue: "M3 6h12v2H3zm0 4h12v2H3zm0 4h8v2H3zm14-4v6.200a3 3 0 1 0 2 2.800V12h3v-2z",
   list: "M3 5h2v2H3zm4 0h14v2H7zm-4 6h2v2H3zm4 0h14v2H7zm-4 6h2v2H3zm4 0h14v2H7z",
+  visuals: "M3 10h3v10H3zm5-6h3v16H8zm5 4h3v12h-3zm5 5h3v7h-3z",
   plus: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
 };
 function icon(name) {
@@ -39,8 +40,10 @@ function h(tag, props, ...children) {
 }
 const setIcon = (button, name) => button.replaceChildren(icon(name));
 
+const VISUAL_STYLES = [["psychedelic", "Psychedelic"], ["spectrum", "Spectrum"], ["oscilloscope", "Oscilloscope"], ["rings", "Rings"]];
+
 // ---- Library (saved by the app) ---------------------------------------------------------------------------
-const lib = { favorites: [], playlists: [], recent: [], volume: 80, shuffle: false, repeat: "off", autoplay: true };
+const lib = { favorites: [], playlists: [], recent: [], volume: 80, shuffle: false, repeat: "off", autoplay: true, visuals: "psychedelic" };
 const cleanTrack = (t) => t && typeof t.id === "string" && /^[A-Za-z0-9_-]{11}$/.test(t.id)
   ? { id: t.id, title: String(t.title || "Untitled"), artist: String(t.artist || ""), album: String(t.album || ""), duration: String(t.duration || ""), thumb: typeof t.thumb === "string" && t.thumb.startsWith("https://") ? t.thumb : "" } : null;
 const cleanList = (list) => (Array.isArray(list) ? list.map(cleanTrack).filter(Boolean) : []);
@@ -51,6 +54,7 @@ function loadLibrary(saved) {
     .map((p, i) => ({ id: typeof p.id === "string" ? p.id : "p" + Date.now() + i, name: p.name.slice(0, 80), tracks: cleanList(p.tracks) }));
   if (Number.isFinite(saved.volume)) lib.volume = Math.min(100, Math.max(0, Math.round(saved.volume)));
   lib.shuffle = saved.shuffle === true; lib.autoplay = saved.autoplay !== false;
+  if (VISUAL_STYLES.some(([id]) => id === saved.visuals)) lib.visuals = saved.visuals;
   lib.repeat = ["off", "all", "one"].includes(saved.repeat) ? saved.repeat : "off";
 }
 let saveTimer = 0;
@@ -111,6 +115,14 @@ function togglePlay() {
   if (!now) return;
   if (finished) { start(); return; }
   send({ type: state.paused ? "resume" : "pause" }); state.paused = !state.paused; renderBar();
+}
+// Something else in STREAM starts playing: pause, and don't let a song that is still on its way start over it.
+function interrupt() {
+  if (!now || (state.paused && !loading)) return;
+  radioThenPlay = false;
+  if (finished) { stop(); return; }
+  clearTimeout(watchdog); loading = false; state.paused = true;
+  send({ type: "pause" }); renderBar();
 }
 function addRadio(items, thenPlay) {
   const have = new Set(queue.map((t) => t.id));
@@ -250,14 +262,61 @@ function renderBar() {
   setIcon($("favorite"), now && isFavorite(now) ? "heart" : "heartLine"); $("favorite").classList.toggle("on", !!now && isFavorite(now));
   setIcon($("repeat"), lib.repeat === "one" ? "repeatOne" : "repeat"); $("repeat").classList.toggle("on", lib.repeat !== "off");
   $("repeat").title = lib.repeat === "one" ? "Repeat: this song" : lib.repeat === "all" ? "Repeat: the queue" : "Repeat: off";
+  $("visual-title").textContent = $("now-title").textContent; $("visual-sub").textContent = now ? now.artist : "";
+  const cover = $("visual-art"); cover.hidden = art.hidden; if (!art.hidden && cover.src !== now.thumb) cover.src = now.thumb;
   $("shuffle").classList.toggle("on", lib.shuffle); $("autoplay").classList.toggle("on", lib.autoplay);
   renderTime();
 }
 function renderTime() {
+  quietVisuals();
   const seek = $("seek"); seek.disabled = !now || finished || !(state.duration > 0);
   if (!seeking) { seek.value = state.duration > 0 ? Math.round(state.time / state.duration * 1000) : 0; $("time").textContent = clock(state.time); }
   $("length").textContent = state.duration > 0 ? clock(state.duration) : now ? now.duration || "0:00" : "0:00";
 }
+
+// ---- Visuals --------------------------------------------------------------------------------------------
+// Radio's visualizer, shared. The desktop app sends what the speakers play ("frame" messages) while these are
+// on screen. A web page can't hear YouTube's embedded player, so in the web app they move on their own, and
+// rest while the music is paused.
+let visualizer = null, visualsOn = false, visualsQuiet = null, idleTimer = 0;
+async function showVisuals(on) {
+  visualsOn = on;
+  $("visual-view").hidden = !on; $("rail").inert = document.querySelector(".main").inert = on;
+  $("visuals").classList.toggle("on", on); $("visuals").setAttribute("aria-pressed", on);
+  send({ type: "visuals", on });
+  if (!on) { if (visualizer) visualizer.stop(); setFullScreen(false); return; }
+  wakeVisuals();
+  if (!visualizer) {
+    try { const { Visualizer } = await import("../js/visualizer.js"); if (!visualizer) visualizer = new Visualizer($("visual-canvas"), null); }
+    catch (e) { if (visualsOn) { showVisuals(false); toast("The visuals couldn't be loaded."); } return; }
+    if (!visualsOn) return;
+    if (web) toast("In the browser, the visuals move on their own rather than to the beat");
+  }
+  setVisualStyle(lib.visuals);
+}
+function setVisualStyle(style) {
+  if (lib.visuals !== style) { lib.visuals = style; save(); }
+  for (const chip of $("visual-styles").children) { chip.classList.toggle("on", chip.dataset.style === style); chip.setAttribute("aria-pressed", chip.dataset.style === style); }
+  visualsQuiet = null; quietVisuals();
+  if (visualizer && visualsOn) visualizer.start(style, false);
+}
+function quietVisuals() {
+  if (!web || !visualizer) return;
+  const quiet = !now || finished || loading || state.paused;
+  if (quiet === visualsQuiet) return;
+  visualsQuiet = quiet;
+  if (quiet) visualizer.feed(new Uint8Array(1024), new Float32Array(1024)); else visualizer.fed = false;
+}
+function wakeVisuals() { $("visual-view").classList.remove("idle"); clearTimeout(idleTimer); idleTimer = setTimeout(() => $("visual-view").classList.add("idle"), 3000); }
+// In the desktop app the window itself fills the screen and the page only hides its player bar.
+let fullScreen = false;
+function setFullScreen(on) {
+  if (on === fullScreen) return;
+  if (host) { showFullScreen(on); send({ type: "fullscreen", on }); }
+  else if (on) $("visual-view").requestFullscreen().catch(() => {});
+  else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+function showFullScreen(on) { fullScreen = on; $("bar").hidden = !!host && on; $("visual-full").textContent = on ? "Exit full screen" : "Full screen"; }
 
 // ---- Menus and dialogs ----------------------------------------------------------------------------------
 function closeMenu() { $("menu").hidden = true; }
@@ -327,6 +386,14 @@ $("search-form").addEventListener("submit", (e) => {
   lastQuery = q; searching = true; searchError = ""; searchTab = "songs"; send({ type: "search", q, n: ++searchRequest }); show("search");
 });
 $("play").addEventListener("click", togglePlay);
+setIcon($("visuals"), "visuals");
+$("visual-styles").append(...VISUAL_STYLES.map(([id, name]) => h("button", { class: "chip", "data-style": id, onclick: () => setVisualStyle(id) }, name)));
+$("visuals").addEventListener("click", () => showVisuals(!visualsOn));
+$("visual-close").addEventListener("click", () => showVisuals(false));
+$("visual-full").addEventListener("click", () => setFullScreen(!fullScreen)); $("visual-full").hidden = !host && !document.fullscreenEnabled;
+$("visual-canvas").addEventListener("dblclick", () => setFullScreen(!fullScreen));
+document.addEventListener("fullscreenchange", () => { if (!host) showFullScreen(!!document.fullscreenElement); });
+for (const name of ["pointermove", "pointerdown", "keydown"]) $("visual-view").addEventListener(name, wakeVisuals);
 $("next").addEventListener("click", () => next(false));
 $("prev").addEventListener("click", previous);
 $("favorite").addEventListener("click", () => { if (now) toggleFavorite(now); });
@@ -338,10 +405,11 @@ $("seek").addEventListener("input", () => { seeking = true; $("time").textConten
 $("seek").addEventListener("change", () => { seeking = false; if (state.duration > 0) { state.time = $("seek").value / 1000 * state.duration; send({ type: "seek", t: state.time }); } });
 document.addEventListener("click", (e) => { if (!$("menu").hidden && !$("menu").contains(e.target)) closeMenu(); }, true);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeMenu();
+  if (e.key === "Escape") { if (!$("menu").hidden) closeMenu(); else if (fullScreen) setFullScreen(false); else if (visualsOn) showVisuals(false); }
   if (e.target instanceof HTMLInputElement && e.target.type === "text") return;
+  if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat) { e.preventDefault(); showVisuals(!visualsOn); }
   if (e.key === " ") { e.preventDefault(); togglePlay(); }
-  else if (e.key === "/") { e.preventDefault(); $("search").focus(); }
+  else if (e.key === "/" && !visualsOn) { e.preventDefault(); $("search").focus(); }
 });
 
 function receive(m) {
@@ -349,6 +417,9 @@ function receive(m) {
   switch (m.type) {
     case "init": loadLibrary(m.library); $("volume").value = lib.volume; view = { kind: "home" }; askHome(); render(); renderBar(); break;
     case "theme": applyTheme(m.query); break;
+    case "interrupt": interrupt(); break;
+    case "frame": if (visualizer && visualsOn) visualizer.feed(m.f, m.w); break;
+    case "exit-fullscreen": if (fullScreen) showFullScreen(false); break;
     case "results":
       if (m.n !== searchRequest) break;
       searching = false; searchError = m.error || ""; results = cleanList(m.items); resultPlaylists = cleanCards(m.playlists); resultAlbums = cleanCards(m.albums);
@@ -390,7 +461,7 @@ function receive(m) {
 // player is out of sight; it appears only if the browser won't start a song until the player itself is tapped.
 function createWebHost() {
   const STORE = "stream-music-library", box = $("embed-box");
-  let player = null, ready = false, want = "", pending = "", volume = 80;
+  let player = null, ready = false, want = "", pending = "", volume = 80, held = false, begun = false; // held: asked to pause; begun: the wanted song has played (a pause can come while it loads)
   document.body.classList.add("web");
   new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", $("bar").offsetHeight + "px")).observe($("bar"));
   window.onYouTubeIframeAPIReady = () => {
@@ -398,8 +469,8 @@ function createWebHost() {
       host: "https://www.youtube-nocookie.com", width: "100%", height: "100%",
       playerVars: { playsinline: 1, rel: 0, origin: location.origin },
       events: {
-        onReady: () => { ready = true; player.setVolume(volume); if (pending) { player.loadVideoById(pending); pending = ""; } },
-        onStateChange: (e) => { if (e.data === 1) box.classList.remove("tap"); if (e.data === 0 && want) receive({ type: "ended", id: want }); else report(); },
+        onReady: () => { ready = true; player.setVolume(volume); if (pending) { if (held) player.cueVideoById(pending); else player.loadVideoById(pending); pending = ""; } },
+        onStateChange: (e) => { if (e.data === 1) { if (held && !begun) { begun = true; player.pauseVideo(); return; } begun = true; held = false; box.classList.remove("tap"); } if (e.data === 0 && want) receive({ type: "ended", id: want }); else report(); },
         onError: () => { if (want) receive({ type: "unplayable", id: want }); },
       },
     });
@@ -411,7 +482,7 @@ function createWebHost() {
     if (!want || !(st === 1 || st === 2 || st === 3)) return;
     try {
       if (player.getVideoData().video_id !== want) return;
-      receive({ type: "state", id: want, time: player.getCurrentTime() || 0, duration: player.getDuration() || 0, paused: st === 2 });
+      receive({ type: "state", id: want, time: player.getCurrentTime() || 0, duration: player.getDuration() || 0, paused: st === 2 || (st === 3 && held) });
     } catch (e) {}
   }
   setInterval(report, 500);
@@ -421,7 +492,7 @@ function createWebHost() {
   };
   const call = (action) => { if (ready) try { action(); } catch (e) {} };
   // Another part of STREAM starts playing, or its theme changes (the page is shown in a frame of the web app).
-  window.addEventListener("message", (e) => { if (e.origin === location.origin && e.source === parent && e.data && e.data.type === "stream-pause" && now && !finished && !state.paused) togglePlay(); });
+  window.addEventListener("message", (e) => { if (e.origin === location.origin && e.source === parent && e.data && e.data.type === "stream-pause") interrupt(); });
   try {
     const top = parent.document.documentElement;
     const copy = () => { const style = parent.getComputedStyle(top); for (const name of ["bg", "surface", "accent", "text", "muted"]) { const v = style.getPropertyValue("--" + name).trim(); if (v) document.documentElement.style.setProperty("--" + name, v); } };
@@ -438,9 +509,9 @@ function createWebHost() {
         case "radio": ask("radio?id=" + encodeURIComponent(m.id), { type: "radio", n: m.n, id: m.id }); break;
         case "home": ask("home", { type: "home", n: m.n }); break;
         case "collection": ask("collection?id=" + encodeURIComponent(m.id), { type: "collection", n: m.n, id: m.id }); break;
-        case "play": want = m.id; box.classList.remove("tap"); if (ready) call(() => player.loadVideoById(m.id)); else pending = m.id; break;
-        case "pause": call(() => player.pauseVideo()); break;
-        case "resume": call(() => player.playVideo()); break;
+        case "play": want = m.id; held = begun = false; box.classList.remove("tap"); if (ready) call(() => player.loadVideoById(m.id)); else pending = m.id; break;
+        case "pause": held = true; call(() => player.pauseVideo()); break;
+        case "resume": held = false; call(() => player.playVideo()); break;
         case "seek": call(() => player.seekTo(m.t, true)); break;
         case "volume": volume = m.v; call(() => player.setVolume(m.v)); break;
         case "stop": want = ""; box.classList.remove("tap"); call(() => player.stopVideo()); break;

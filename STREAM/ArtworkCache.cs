@@ -36,6 +36,8 @@ internal sealed class ArtworkCache : IDisposable
         { pending.Add(url); _ = Fetch(url); }
         return null;
     }
+    /// <summary>Lets addresses that failed be tried again now rather than after the usual wait.</summary>
+    public void RetryFailed() { failed.Clear(); failures.Clear(); }
     private async Task Fetch(string url)
     {
         Bitmap? image = null; string? hash = null;

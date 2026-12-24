@@ -5,7 +5,7 @@ import { CardGrid, DEFAULT_EMPTY, Picker } from "./grid.js";
 import { Player } from "./player.js";
 import { STYLES, STYLE_NAMES, Visualizer } from "./visualizer.js";
 import { Details } from "./details.js";
-import { GAMES, GameRunner, best, drawPreview, submit } from "./games.js";
+import { GAMES, GameRunner, best, drawPreview, loadGames, submit } from "./games.js";
 import { createPads } from "../games/shared/pads.js";
 import { openSettings, openThemes } from "./dialogs.js";
 import * as dirs from "./directories.js";
@@ -69,7 +69,7 @@ const seriesFavoriteKey = (c) => "series:" + catalog.seriesKey(c);
 for (const c of newsChannels) c.favorite = isFavorite(c);
 
 function setStatus(text) { $("status").textContent = text; $("status").title = text; }
-function toast(text) { const t = $("toast"); t.textContent = text; t.hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.hidden = true; }, 4500); }
+function toast(text) { const t = $("toast"); (document.fullscreenElement ?? document.body).append(t); t.textContent = text; t.hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.hidden = true; }, 4500); }
 function persist() { if (!saveSettings(settings)) setStatus("Unable to save preferences"); }
 
 // ---- Navigation -----------------------------------------------------------------------------------------
@@ -100,7 +100,10 @@ document.addEventListener("pointerdown", (e) => { if (!moreMenu.hidden && !moreM
 
 function switchView(name) {
   closeDetails();
-  if (games.game || pageGame) showGamesMenu();
+  // A built-in game ends. A game page stays until Games is opened again, told to save and pause meanwhile (as the desktop app does).
+  if (games.game && !pageGame) showGamesMenu();
+  else if (pageGame && name !== "Games") $("game-frame").contentWindow?.postMessage({ type: "away" }, location.origin);
+  else if (pageGame) showGamesMenu();
   view = name; shelf = SHELF_ALL; inNews = false;
   $("heading").textContent = name;
   for (const [n, b] of navButtons) b.classList.toggle("active", n === name);
@@ -412,6 +415,9 @@ function startPlayback(item, resumeMs) {
   // Visuals need the sound routed through Web Audio, which a browser only starts on a click: this is one.
   player.visuals = isRadio && settings.visuals !== "off"; if (player.visuals) visuals.ensureAudio();
   player.play(item.url, { radio: isRadio, startAtMs: resumeMs });
+  tracksSeen = ""; closeTracks();
+  // The poster is fetched now, so it is there the moment the picture is paused.
+  if (item.kind === "Movies" || item.kind === "Series") for (const url of postersFor(item)) { const img = new Image(); img.referrerPolicy = "no-referrer"; img.src = imageUrl(url, server); }
   updateFavoriteButton(); updatePlaybackUI();
 }
 function showRadioArt(station) {
@@ -473,6 +479,7 @@ function updatePlaybackUI() {
   syncWakeLock();
   syncVisuals();
   syncPauseCard();
+  syncTracks();
   const pause = $("pause"), seek = $("seek"), timing = $("timing"), message = $("stage-message");
   if (!current) { pause.textContent = "▶  Play"; seek.disabled = true; seek.value = 0; timing.textContent = "00:00 / LIVE"; message.hidden = true; return; }
   if (current.kind === "YouTube") { pause.disabled = seek.disabled = true; timing.textContent = "YouTube"; message.hidden = true; return; }
@@ -498,7 +505,7 @@ function syncPauseCard() {
   if (paused) { $("stage").classList.remove("hide-cursor"); clearTimeout(cursorTimer); }
   const card = paused && (current.kind === "Movies" || current.kind === "Series");
   if (!card) { pauseCardFor = null; box.hidden = true; return; }
-  if (pauseCardFor !== current) { fillPauseCard(current); pauseCardFor = current; }
+  if (pauseCardFor !== current) { pauseCardFor = current; fillPauseCard(current); }
   const d = player.durationMs, t = player.timeMs;
   box.querySelector(".pause-progress").hidden = box.querySelector(".pause-time").hidden = !(d > 0);
   if (d > 0) {
@@ -508,35 +515,105 @@ function syncPauseCard() {
   box.hidden = false;
 }
 function fillPauseCard(item) {
-  const box = $("pause-card"), poster = posterFor(item), series = item.kind === "Series";
+  const box = $("pause-card"), posters = postersFor(item), series = item.kind === "Series";
   const posterBox = box.querySelector(".pause-poster"), backdrop = box.querySelector(".pause-backdrop");
-  posterBox.replaceChildren(); backdrop.replaceChildren(); box.classList.add("no-poster");
-  if (poster) {
+  const movie = series ? null : catalog.movieLookup(item.name);
+  const title = series ? item.seriesTitle || item.name : movie.title || item.name;
+  posterBox.textContent = catalog.initials(title); backdrop.replaceChildren(); box.classList.add("no-poster");
+  // Best first; one that can't be loaded gives way to the next.
+  const show = (n) => {
+    if (n >= posters.length || pauseCardFor !== item) return;
     const img = new Image(); img.alt = ""; img.referrerPolicy = "no-referrer";
     img.onload = () => {
       if (pauseCardFor !== item) return;
       const blurred = img.cloneNode(); blurred.referrerPolicy = "no-referrer";
       posterBox.replaceChildren(img); backdrop.replaceChildren(blurred); box.classList.remove("no-poster");
     };
-    img.src = imageUrl(poster, server);
-  }
-  const movie = series ? null : catalog.movieLookup(item.name);
-  box.querySelector(".pause-title").textContent = series ? item.seriesTitle || item.name : movie.title || item.name;
+    img.onerror = () => show(n + 1);
+    img.src = imageUrl(posters[n], server);
+  };
+  show(0);
+  box.querySelector(".pause-title").textContent = title;
   box.querySelector(".pause-line").textContent = series
     ? [item.seasonNumber == null ? "" : item.seasonNumber === 0 ? "Specials" : `Season ${item.seasonNumber}`, item.episodeNumber == null ? "" : `Episode ${item.episodeNumber}`].filter(Boolean).join("   ·   ")
     : movie.year;
   box.querySelector(".pause-episode").textContent = series ? item.episodeTitle : "";
   box.querySelector(".pause-hint").textContent = matchMedia("(pointer: coarse)").matches ? "Tap to resume" : "Space or click to resume";
 }
-// The best poster known: the details page's (often the provider's larger one), else the playlist's artwork.
-function posterFor(item) {
-  const page = details.item;
+// The posters known, best first: the details page's (often the provider's larger one), then the playlist's artwork.
+function postersFor(item) {
+  const page = details.item, posters = [];
   if (page && details.posterUrl) {
-    if (item.kind === "Movies" && page === item) return details.posterUrl;
-    if (item.kind === "Series" && page.episodes && catalog.seriesKey(page) === catalog.seriesKey(item)) return details.posterUrl;
+    if (item.kind === "Movies" && page.url === item.url) posters.push(details.posterUrl);
+    if (item.kind === "Series" && page.episodes && catalog.seriesKey(page) === catalog.seriesKey(item)) posters.push(details.posterUrl);
   }
-  return item.kind === "Series" ? seriesCardFor(item)?.artworkUrl || item.artworkUrl : item.artworkUrl;
+  if (item.kind === "Series") posters.push(seriesCardFor(item)?.artworkUrl);
+  posters.push(item.artworkUrl);
+  return [...new Set(posters.filter(Boolean))];
 }
+
+// ---- Audio tracks and subtitles ------------------------------------------------------------------------
+// The choice is remembered, so the next episode or film starts the same way when it has a matching track.
+let tracksSeen = "", trackAttempts = 0, lastSubtitles = "";
+const findTrack = (tracks, name) => name ? tracks.find((t) => t.name.toLowerCase() === name.toLowerCase()) : undefined;
+function syncTracks() {
+  const button = $("tracks-button");
+  if (!current || current.kind === "Radio" || current.kind === "YouTube") { button.hidden = true; closeTracks(); return; }
+  const audio = player.audioTracks, subtitles = player.subtitleTracks;
+  button.hidden = audio.length < 2 && !subtitles.length;
+  const seen = JSON.stringify([audio.map((t) => t.name), subtitles.map((t) => t.name)]);
+  if (seen !== tracksSeen) { tracksSeen = seen; trackAttempts = 0; }
+  // The stream picks its own default a moment after its tracks are listed, so the choice is put back when that
+  // happens (but not forever, should a track refuse).
+  if (trackAttempts >= 5) return;
+  let asked = false;
+  const a = findTrack(audio, settings.audioTrack); if (a && !a.on) { player.setAudioTrack(a.id); asked = true; }
+  if (settings.subtitleTrack === "off") { if (subtitles.some((t) => t.on)) { player.setSubtitleTrack(-1); asked = true; } }
+  else { const s = findTrack(subtitles, settings.subtitleTrack); if (s && !s.on) { player.setSubtitleTrack(s.id); asked = true; } }
+  if (asked) trackAttempts++;
+}
+function chooseAudio(track) { trackAttempts = 0; settings.audioTrack = track.name; persist(); player.setAudioTrack(track.id); toast("Audio: " + track.name); }
+function chooseSubtitles(track) { trackAttempts = 0; settings.subtitleTrack = track?.name ?? "off"; persist(); player.setSubtitleTrack(track?.id ?? -1); toast("Subtitles: " + (track?.name ?? "Off")); }
+function nextAudio() {
+  const tracks = player.audioTracks;
+  if (tracks.length < 2) { toast("No other audio tracks"); return; }
+  chooseAudio(tracks[(tracks.findIndex((t) => t.on) + 1) % tracks.length]);
+}
+function toggleSubtitles() {
+  const tracks = player.subtitleTracks, on = tracks.find((t) => t.on);
+  if (!tracks.length) { toast("No subtitles available"); return; }
+  if (on) { lastSubtitles = on.name; chooseSubtitles(null); } else chooseSubtitles(findTrack(tracks, lastSubtitles) ?? tracks[0]);
+}
+function closeTracks() { $("tracks-menu").hidden = true; }
+function openTracks() {
+  if ($("tracks-button").hidden) return;
+  const menu = $("tracks-menu"); menu.replaceChildren();
+  const heading = (text) => menu.append(Object.assign(document.createElement("h4"), { textContent: text }));
+  const choice = (text, on, choose) => {
+    const b = Object.assign(document.createElement("button"), { type: "button", textContent: (on ? "●   " : "○   ") + text });
+    b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", on);
+    b.addEventListener("click", () => { closeTracks(); choose(); });
+    menu.append(b);
+  };
+  const audio = player.audioTracks, subtitles = player.subtitleTracks;
+  if (audio.length) { heading("AUDIO"); for (const t of audio) choice(t.name, t.on, () => chooseAudio(t)); }
+  heading("SUBTITLES");
+  if (!subtitles.length) heading("None available");
+  else { choice("Off", !subtitles.some((t) => t.on), () => chooseSubtitles(null)); for (const t of subtitles) choice(t.name, t.on, () => chooseSubtitles(t)); }
+  menu.hidden = false;
+  (menu.querySelector("[aria-checked=true]") ?? menu.querySelector("button"))?.focus();
+}
+$("tracks-button").addEventListener("click", () => $("tracks-menu").hidden ? openTracks() : closeTracks());
+$("tracks-menu").addEventListener("keydown", (e) => {
+  const items = [...$("tracks-menu").querySelectorAll("button")], i = items.indexOf(document.activeElement);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+  else if (e.key === "Escape") closeTracks();
+  else return;
+  e.preventDefault(); e.stopPropagation();
+});
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest?.("#tracks-menu, #tracks-button")) closeTracks(); });
+// A clicked button lets go of the focus, so Space goes on meaning pause rather than pressing that button again.
+$("player-controls").addEventListener("click", (e) => { if (e.detail) e.target.closest("button")?.blur(); });
 $("pause-card").addEventListener("click", () => player.togglePause());
 // The show an episode belongs to, with its episodes in order (as on its page). Cached for the current playlist.
 let seriesCardCache = null;
@@ -548,10 +625,18 @@ function seriesCardFor(episode) {
   return card;
 }
 // An episode that plays to its end goes straight on to the next one; after the last, the show's page comes back.
+// A movie goes back to its own page.
 function playbackEnded() {
   const finished = current;
   if (!finished || !player.ended) return;
   captureProgress();
+  if (finished.kind === "Movies") {
+    showLibrary();
+    // Already there (with its way back) unless the movie was started from a shelf or stepped to with the controller.
+    if (details.visible && details.item?.url === finished.url) details.root.querySelector("button")?.focus();
+    else { detailsHistory.length = 0; currentDetails = null; openDetails({ card: finished }); }
+    return;
+  }
   if (finished.kind !== "Series" || finished.episodes) return;
   const show = seriesCardFor(finished);
   const i = show ? show.episodes.findIndex((e) => e.url === finished.url) : -1;
@@ -735,31 +820,52 @@ $("youtube-form").addEventListener("submit", (e) => {
 });
 
 // ---- Games ----------------------------------------------------------------------------------------------
-let gameSelected = 0;
+// The consoles, then the games made for STREAM, each under its heading. The consoles arrive once their games are counted.
+let gameSelected = 0, menuGames = GAMES, gamesLoading = null;
 function renderGamesMenu() {
-  const menu = $("games-menu");
-  menu.replaceChildren(...GAMES.map((info, i) => {
+  gamesLoading ??= loadGames().then((list) => {
+    // Kept on the game chosen, if one was; otherwise the first tile (a console now).
+    const was = gameSelected > 0 ? menuGames[gameSelected]?.title : null; menuGames = list;
+    gameSelected = was ? Math.max(0, list.findIndex((g) => g.title === was)) : 0;
+    if (!$("games-menu-view").hidden) renderGamesMenu();
+  });
+  const menu = $("games-menu"), items = [];
+  menuGames.forEach((info, i) => {
+    if (info.section && info.section !== menuGames[i - 1]?.section) {
+      const h = document.createElement("h2"); h.className = "games-section"; h.textContent = info.section; items.push(h);
+    }
     const tile = document.createElement("div"); tile.className = "game-tile" + (i === gameSelected ? " selected" : "");
     const canvas = document.createElement("canvas");
     const h = document.createElement("h3"); h.textContent = info.title;
     const p = document.createElement("p"); p.textContent = info.tagline;
-    const score = best(info.title), b = document.createElement("div"); b.className = "best" + (score ? " has" : ""); b.textContent = score ? `Best ${score.toLocaleString()}` : "Not played yet";
+    const score = best(info.title), b = document.createElement("div"); b.className = "best" + (score ? " has" : ""); b.textContent = info.note ?? (score ? `Best ${score.toLocaleString()}` : "Not played yet");
     tile.append(canvas, h, p, b); tile.addEventListener("click", () => { gameSelected = i; launchGame(info); });
-    return tile;
-  }));
-  requestAnimationFrame(() => [...menu.querySelectorAll("canvas")].forEach((c, i) => drawPreview(c, GAMES[i])));
+    items.push(tile);
+  });
+  menu.replaceChildren(...items);
+  requestAnimationFrame(() => [...menu.querySelectorAll("canvas")].forEach((c, i) => drawPreview(c, menuGames[i])));
 }
+// ← → move along a row; ↑ ↓ go to the nearest tile in the row above or below, across the sections' headings too.
 function moveGameSelection(key) {
-  const tiles = [...$("games-menu").children]; if (!tiles.length) return false;
-  const cols = Math.max(1, Math.round($("games-menu").clientWidth / tiles[0].offsetWidth));
-  const move = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[key];
-  if (!move) return false;
-  gameSelected = Math.max(0, Math.min(tiles.length - 1, gameSelected + move)); tiles.forEach((t, i) => t.classList.toggle("selected", i === gameSelected)); tiles[gameSelected].scrollIntoView({ block: "nearest" });
+  const tiles = [...$("games-menu").querySelectorAll(".game-tile")]; if (!tiles.length || !["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(key)) return false;
+  const at = tiles[gameSelected] ?? tiles[0], top = at.offsetTop, left = at.offsetLeft;
+  let next = gameSelected;
+  if (key === "ArrowRight") next = tiles[gameSelected + 1]?.offsetTop === top ? gameSelected + 1 : gameSelected;
+  else if (key === "ArrowLeft") next = Math.max(0, gameSelected - 1);
+  else {
+    const rows = [...new Set(tiles.map((t) => t.offsetTop))].sort((a, b) => a - b), row = rows[rows.indexOf(top) + (key === "ArrowDown" ? 1 : -1)];
+    if (row !== undefined) next = tiles.reduce((best, t, i) => t.offsetTop === row && (best < 0 || Math.abs(t.offsetLeft - left) < Math.abs(tiles[best].offsetLeft - left)) ? i : best, -1);
+  }
+  gameSelected = next; tiles.forEach((t, i) => t.classList.toggle("selected", i === gameSelected));
+  // The first row of a section brings its heading into view too.
+  const heading = tiles[gameSelected].previousElementSibling?.classList.contains("games-section") ? tiles[gameSelected].previousElementSibling : null;
+  (heading && heading.offsetTop + heading.offsetHeight >= tiles[gameSelected].offsetTop - 30 ? heading : tiles[gameSelected]).scrollIntoView({ block: "nearest" });
+  tiles[gameSelected].scrollIntoView({ block: "nearest" });
   return true;
 }
 $("games-menu").addEventListener("keydown", (e) => {
   if (moveGameSelection(e.key)) e.preventDefault();
-  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); launchGame(GAMES[gameSelected]); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); launchGame(menuGames[gameSelected]); }
 });
 // A controller moves around the games menu too: the D-pad or stick picks a game (held, it repeats) and Ⓐ starts it.
 const menuPads = createPads(2);
@@ -769,7 +875,7 @@ let menuRepeat = 0, menuLast = 0;
   const dt = Math.min(0.1, (now - menuLast) / 1000 || 0); menuLast = now;
   const states = menuPads(); // read every frame, so a press made elsewhere is not seen as new here
   if ($("games-menu-view").hidden || $("games-menu").offsetParent === null || !document.hasFocus() || document.activeElement !== $("games-menu")) return;
-  for (const s of states) if (s.pressed("a") || s.pressed("start")) { launchGame(GAMES[gameSelected]); return; }
+  for (const s of states) if (s.pressed("a") || s.pressed("start")) { launchGame(menuGames[gameSelected]); return; }
   const held = (n) => states.some((s) => s.held[n]), dir = held("right") ? "ArrowRight" : held("left") ? "ArrowLeft" : held("down") ? "ArrowDown" : held("up") ? "ArrowUp" : null;
   if (!dir) { menuRepeat = 0; return; }
   if (states.some((s) => ["up", "down", "left", "right"].some((n) => s.pressed(n)))) menuRepeat = 0.35;
@@ -781,7 +887,7 @@ let menuRepeat = 0, menuLast = 0;
 // Either controller runs the app, as the keyboard does:
 //   Browsing  D-pad / left stick move · Ⓐ open · Ⓑ back (and to the menu) · Ⓧ favorite · Ⓨ search
 //             L1 / R1 previous / next section · ⋯ expand the player · ☰ play / pause what is playing
-//   Watching  ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · ⋯ expand
+//   Watching  ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · Ⓨ audio & subtitles · ⋯ expand
 //   Dialogs   D-pad moves between controls · Ⓐ press · Ⓑ close
 // Games (and the focused games list) read the controllers themselves; Start + Select together leave a game.
 // Browsers don't let a controller press
@@ -837,10 +943,12 @@ function stepSection(by) {
   const states = appPads(); // read every frame, so a press made while away is not seen as new later
   const pressed = (n) => states.some((s) => s.pressed(n)), held = (n) => states.some((s) => s.held[n]);
   if (!document.hasFocus()) { appDir = null; return; }
-  // In a game, which reads the controllers itself, Start and Select together leave it.
-  if (!$("game-view").hidden) {
+  // In a game, which reads the controllers itself, Start and Select together leave it, and Start with L1 or R1
+  // moves to the previous or next section.
+  if (!$("game-view").hidden && !$("games-view").hidden) {
     appDir = null;
     if (held("start") && held("select") && (pressed("start") || pressed("select"))) showGamesMenu();
+    else if (held("start") && (pressed("l1") || pressed("r1"))) stepSection(pressed("l1") ? -1 : 1);
     return;
   }
   // One direction at a time, repeating while held.
@@ -858,6 +966,13 @@ function stepSection(by) {
   }
   const playing = !$("playback").hidden;
   if (playing) {
+    if (!$("tracks-menu").hidden) {
+      if (step === "ArrowUp" || step === "ArrowDown") sendKey(step);
+      if (pressed("a")) padActivate();
+      if (pressed("b") || pressed("y")) closeTracks();
+      return;
+    }
+    if (pressed("y")) { openTracks(); return; }
     if (pressed("b")) { padBack(); return; }
     if (pressed("a") || pressed("start")) { player.togglePause(); return; }
     if (pressed("select")) { setExpanded(!document.body.classList.contains("expanded")); return; }
@@ -894,7 +1009,7 @@ function launchGame(info) {
   if (framed) {
     games.stop(); pageGame = info;
     const accent = (theme.colors.accent ?? [0, 242, 254]).map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
-    frame.src = `${info.page}?accent=${accent}&best=${best(info.title)}`;
+    frame.src = `${info.page}${info.page.includes("?") ? "&" : "?"}accent=${accent}&best=${best(info.title)}`;
     frame.addEventListener("load", () => frame.contentWindow?.focus(), { once: true });
   } else games.start(info, $("touch-controls"));
   pushLayer("game");
@@ -905,7 +1020,7 @@ function showGamesMenu() {
   $("game-view").hidden = true; $("games-menu-view").hidden = false; renderGamesMenu(); $("games-menu").focus();
 }
 addEventListener("message", (e) => {
-  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount", "rebound", "showdown"].includes(e.data?.source) || !pageGame) return;
+  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount", "rebound", "showdown", "nintendo"].includes(e.data?.source) || !pageGame) return;
   if (e.data.type === "back") showGamesMenu();
   else if (e.data.type === "score" && Number.isFinite(e.data.score)) submit(pageGame.title, Math.round(e.data.score));
 });
@@ -977,7 +1092,11 @@ document.addEventListener("keydown", (e) => {
   const typing = e.target.matches?.("input[type=text], input[type=search], input[type=url], input[type=password], textarea");
   const playing = !$("playback").hidden;
   if (e.key === "F11" && current) { e.preventDefault(); toggleFullscreen(); return; }
-  if (e.key === " " && playing && !typing && e.target.tagName !== "BUTTON") { e.preventDefault(); player.togglePause(); return; }
+  if (e.key === " " && playing && !typing && e.target.tagName !== "BUTTON") { e.preventDefault(); if (!e.repeat) player.togglePause(); return; }
+  if (playing && !typing && current && current.kind !== "Radio" && current.kind !== "YouTube" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.key === "s" || e.key === "S") { toggleSubtitles(); return; }
+    if (e.key === "a" || e.key === "A") { nextAudio(); return; }
+  }
   if (e.key !== "Escape" || typing && e.target !== search) return;
   if ((games.game || pageGame) && !$("game-view").hidden) { showGamesMenu(); return; }
   if (playing) { if (document.body.classList.contains("expanded")) setExpanded(false); return; }

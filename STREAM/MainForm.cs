@@ -89,7 +89,7 @@ public sealed partial class MainForm : Form
     private readonly BufferedPanel musicPanel = new() { Dock = DockStyle.Fill, Visible = false, BackColor = Theme.Background };
     private MusicHost? musicWeb;
     // Games: a picker of built-in games; the chosen game runs in the library area until Esc or "Games".
-    private static readonly GameInfo[] GameList =
+    private static readonly GameInfo[] BuiltGames =
     {
         new("Rally", "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", "↑ ↓  move   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W S", () => new RallyGame(), RallyGame.Preview),
         new("Stackfall", "Rotate and drop falling blocks to clear full rows. It gets faster every level.", "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): D-pad move, Ⓐ rotate, Ⓧ drop   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D, F rotate, H drop", () => new StackfallGame(), StackfallGame.Preview),
@@ -104,7 +104,37 @@ public sealed partial class MainForm : Form
         new("Showdown", "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block (time it to parry)   ·   U  Overdrive   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick move, Ⓧ punch, Ⓐ kick, Ⓨ special, R2 Overdrive   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the title screen", () => new WebGameHost("Showdown", "showdown/index.html"), ShowdownTile.Preview),
     };
     private readonly BufferedPanel gamesPanel = new() { Dock = DockStyle.Fill, Visible = false, BackColor = Theme.Background };
-    private readonly GamesMenu gamesMenu = new(GameList) { Dock = DockStyle.Fill };
+    private readonly GamesMenu gamesMenu = new(GameList(null)) { Dock = DockStyle.Fill };
+    private const string ConsolesSection = "Consoles", BuiltSection = "Made for STREAM";
+    // The consoles first, each with its controller as the picture (games from the PC's Games folder, played by the
+    // games/nintendo page), then the games made for STREAM. Given how many games each console has, those with none are left out.
+    private static List<GameInfo> GameList(Dictionary<string, int>? counts)
+    {
+        var list = new List<GameInfo>();
+        foreach (var c in ConsoleTiles.All)
+        {
+            int count = counts?.GetValueOrDefault(c.Id) ?? -1;
+            if (count == 0) continue;
+            list.Add(new GameInfo(c.Title, c.Tagline, c.Help, () => new WebGameHost(c.Title, "nintendo/index.html", c.Id), c.Draw)
+            { Section = ConsolesSection, Note = count < 0 ? "Your games" : count == 1 ? "1 game" : $"{count:N0} games" });
+        }
+        list.AddRange(BuiltGames.Select(g => g with { Section = BuiltSection }));
+        return list;
+    }
+    // Counts each console's games away from the window, then shows only the consoles there are games for.
+    private bool consolesCounted;
+    private async void CountConsoleGames()
+    {
+        if (consolesCounted) return;
+        consolesCounted = true;
+        try
+        {
+            var shelves = await Task.Run(RomLibrary.Shelves);
+            if (IsDisposed) return;
+            gamesMenu.SetGames(GameList(shelves.ToDictionary(s => s.Id, s => s.Count)));
+        }
+        catch (Exception e) { System.Diagnostics.Debug.WriteLine(e); }
+    }
     private readonly BufferedPanel gameView = new() { Dock = DockStyle.Fill, Visible = false };
     private readonly Label gameTitle = Label("", 18, Theme.Text), gameHelp = Label("", 9.5f, Theme.Muted);
     private Control? activeGame;
@@ -187,11 +217,13 @@ public sealed partial class MainForm : Form
         // VLC raises these on its own thread; the work happens on the UI thread.
         player.Paused += (_, _) => PostToUi(SyncPauseState); player.Playing += (_, _) => PostToUi(SyncPauseState);
         player.Stopped += (_, _) => PostToUi(SyncPauseState); player.EndReached += (_, _) => PostToUi(OnPlaybackEnded);
+        player.ESAdded += (_, _) => PostToUi(SyncTracks);
         video.DoubleClick += (_, _) => ToggleImmersive(); radioArt.DoubleClick += (_, _) => ToggleImmersive();
         ticker.Tick += (_, _) =>
         {
             UpdatePlayback(); SyncKeepAwake();
             if (youTubeOpen && !youTube.Poll()) { youTubeOpen = false; youTubeMessage.Text = "YouTube was closed."; youTubeRetry.Visible = true; }
+            PauseMusicForFirefox();
         };
         ticker.Start();
         Move += (_, _) => SyncYouTube();
@@ -216,8 +248,21 @@ public sealed partial class MainForm : Form
         KeyDown += (_, e) =>
         {
             if (search.ContainsFocus || categories.ContainsFocus) return;
-            if (e.KeyCode == Keys.Space && playback.Visible) { player.Pause(); e.SuppressKeyPress = true; }
+            spaceHandled = false;
+            if (!playback.Visible || e.Modifiers != Keys.None) return;
+            if (e.KeyCode == Keys.Space) { spaceHandled = true; if (!spaceDown) TogglePause(); spaceDown = true; e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.S && current != null && current.Kind != "Radio") { ToggleSubtitles(); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.A && current != null && current.Kind != "Radio") { NextAudio(); e.SuppressKeyPress = true; }
         };
+        // Buttons act when Space is released. The Space that paused must not also press the button that has the focus
+        // (usually Play / Pause itself, which started the film again at once).
+        KeyUp += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Space) return;
+            spaceDown = false;
+            if (spaceHandled) { spaceHandled = false; e.Handled = true; }
+        };
+        Deactivate += (_, _) => spaceDown = spaceHandled = false;
         Shown += async (_, _) =>
         {
             metadataClient.PreferOmdb = settings.MetadataSource == "OMDb";
@@ -308,7 +353,7 @@ public sealed partial class MainForm : Form
         var gamesHeader = new BufferedPanel { Dock = DockStyle.Top, Height = 64 };
         var gamesTitle = Label("Games", 22, Theme.Text); gamesTitle.Dock = DockStyle.Fill; gamesHeader.Controls.Add(gamesTitle);
         var gameHeader = new BufferedPanel { Dock = DockStyle.Top, Height = 58 };
-        var backToGames = Button("‹  Games", 110, ShowGamesMenu); backToGames.Location = new Point(0, 4);
+        var backToGames = Button("‹  Games", 110, LeaveGame); backToGames.Location = new Point(0, 4);
         gameTitle.SetBounds(126, 4, 260, 42); gameHelp.AutoEllipsis = true; gameHelp.SetBounds(390, 6, 600, 38);
         gameHeader.Controls.Add(backToGames); gameHeader.Controls.Add(gameTitle); gameHeader.Controls.Add(gameHelp);
         gameHeader.Resize += (_, _) => gameHelp.Width = Math.Max(0, gameHeader.Width - gameHelp.Left);
@@ -320,13 +365,16 @@ public sealed partial class MainForm : Form
         playerHeader.Controls.Add(Button("‹  Library", 110, () => { if (fullscreen) SetFullscreen(); ShowLibrary(); }));
         now.SetBounds(130, 0, 600, 48); now.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right; playerHeader.Controls.Add(now);
         var controls = playerControls;
-        pause.Click += (_, _) => { if (current != null) { if (player.State == VLCState.Ended || player.State == VLCState.Stopped || player.State == VLCState.Error) Play(current); else player.Pause(); } };
+        pause.Click += (_, _) => TogglePause();
         controls.Controls.Add(pause); controls.Controls.Add(seek); timing.Size = new Size(125, 38); controls.Controls.Add(timing);
         seek.Scroll += (_, _) => { if (player.IsSeekable) player.Position = seek.Value/1000f; };
         var volume = volumeSlider;
         volume.Scroll += (_, _) => player.Volume = volume.Value;
         var volumeLabel = Label("VOL", 9, Theme.Muted); volumeLabel.Size = new Size(34, 38); controls.Controls.Add(volumeLabel); controls.Controls.Add(volume);
         favorite.Click += (_, _) => { if (current != null) ToggleFavorite(current); }; controls.Controls.Add(favorite);
+        tracksButton.Click += (_, _) => OpenTracksMenu(); controls.Controls.Add(tracksButton);
+        windowTips.SetToolTip(tracksButton, "Choose the audio track and subtitles (A: next audio, S: subtitles on / off)");
+        video.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) OpenTracksMenu(Cursor.Position); };
         // Each click moves to the next style; radio keeps playing throughout.
         visualsButton.Click += (_, _) => { int i = Array.IndexOf(VisualStyles, settings.RadioVisuals); settings.RadioVisuals = VisualStyles[(i + 1) % VisualStyles.Length]; SaveSettings(); ShowRadioVisuals(); };
         controls.Controls.Add(visualsButton);
@@ -334,7 +382,7 @@ public sealed partial class MainForm : Form
         guideButton = Button("Guide", 76, () => guide.Visible = !guide.Visible); expandButton = Button("⛶  Expand", 110, SetFullscreen);
         controls.Controls.Add(guideButton); controls.Controls.Add(expandButton);
         fullscreenButton = Button("⛶  Fullscreen", 130, ToggleImmersive); controls.Controls.Add(fullscreenButton);
-        pauseOverlay.Click += (_, _) => { if (player.State == VLCState.Paused) player.SetPause(false); };
+        pauseOverlay.MouseClick += (_, e) => { if (e.Button == MouseButtons.Right) OpenTracksMenu(Cursor.Position); else if (wantPaused) TogglePause(); };
         // Controls grow to as many wrapped rows as the width needs; a small window hides the extras.
         controls.AutoSize = true; controls.AutoSizeMode = AutoSizeMode.GrowAndShrink; controls.MinimumSize = new Size(0, 48);
         controls.SizeChanged += (_, _) => FitSeekBar();
@@ -345,6 +393,9 @@ public sealed partial class MainForm : Form
     }
     private void SwitchView(string name)
     {
+        if (musicFullScreen && name != "Music") SetMusicFullScreen(false);
+        // A game in full screen comes back into its section first, so the menu is there again.
+        if (activeGame != null && fullScreenPage == activeGame) SetPageFullScreen(activeGame, gameView, false);
         CloseDetailsViews();
         view = name; heading.Text = name; shelf = ShelfAll; inNews = false;
         // Each section starts with an empty search; the pending (debounced) search for the old text is dropped.
@@ -352,14 +403,15 @@ public sealed partial class MainForm : Form
         debounce.Stop();
         bool youTubeView = name == "YouTube", gamesView = name == "Games", musicView = name == "Music";
         youTubePanel.Visible = youTubeView; gamesPanel.Visible = gamesView; musicPanel.Visible = musicView;
+        if (gamesView) CountConsoleGames();
         grid.Visible = libraryHeader.Visible = !youTubeView && !gamesView && !musicView;
         if (musicView && musicWeb == null)
         {
             musicWeb = new MusicHost { Dock = DockStyle.Fill };
             musicWeb.ProblemChanged += (_, _) => BeginInvoke(() => status.Text = musicWeb?.Problem ?? "");
+            musicWeb.FullScreenChanged += (_, on) => BeginInvoke(() => SetMusicFullScreen(on));
             musicPanel.Controls.Add(musicWeb);
         }
-        if (youTubeView) musicWeb?.PauseMedia();
         if (gamesView) ShowGamesMenu();
         foreach (var pair in nav) { pair.Value.Active = pair.Key == name; pair.Value.Invalidate(); }
         if (name == "Radio") { radioCountryDefault = true; LoadRadio(); }
@@ -451,7 +503,7 @@ public sealed partial class MainForm : Form
             CaptureProgress();
             StopPlayerInBackground();
             pendingResume = null;
-            current = null; pauseOverlay.Visible = false;
+            current = null; wantPaused = false; pauseOverlay.Visible = false; ResetTracks();
             now.Text = "Choose something to watch";
             pause.Text = "▶  Play";
             favorite.Text = "☆ Favorite";
@@ -771,7 +823,8 @@ public sealed partial class MainForm : Form
         current = channel; now.Text = channel.Name; favorite.Text = channel.Favorite ? "★ Favorited" : "☆ Favorite";
         // Radio has no picture: show the station card where the video would be.
         bool isRadio = channel.Kind == "Radio";
-        endHandledFor = null; pauseOverlay.Visible = false;
+        endHandledFor = null; wantPaused = false; pauseOverlay.Visible = false; ResetTracks();
+        PreparePoster(channel);
         video.Visible = !isRadio;
         if (isRadio) { radioArt.ShowStation(channel); radioVisuals.ShowStation(channel); radio.CountClick(channel.StationId); }
         ShowRadioVisuals();
@@ -800,16 +853,15 @@ public sealed partial class MainForm : Form
         {
             if (player.IsPlaying && player.IsSeekable && player.Length > pendingResume.Value)
             { player.Time = pendingResume.Value; pendingResume = null; }
-            else if (DateTime.UtcNow > resumeDeadline)
+            else if (DateTime.UtcNow > resumeDeadline && !wantPaused)
             { pendingResume = null; status.Text = "This stream could not seek to its saved position"; }
         }
         if (DateTime.UtcNow >= nextHistorySave || (player.State == VLCState.Ended && !endedRecorded))
         { CaptureProgress(); nextHistorySave = DateTime.UtcNow.AddSeconds(10); }
         if (player.State == VLCState.Ended) { OnPlaybackEnded(); if (current == null) return; } // in case VLC's event was missed
-        SyncPauseState();
+        SyncPauseState(); SyncTracks();
         seek.Enabled = player.IsSeekable;
         if (!seek.Capture) seek.Value = Math.Clamp((int)(player.Position*1000), 0, 1000);
-        pause.Text = player.IsPlaying ? "Ⅱ  Pause" : "▶  Play";
         timing.Text = player.State == VLCState.Error ? "Playback failed" : player.Length > 0 ? $"{TimeSpan.FromMilliseconds(Math.Max(0, player.Time)):hh\\:mm\\:ss} / {TimeSpan.FromMilliseconds(player.Length):hh\\:mm\\:ss}" : player.State == VLCState.Opening || player.State == VLCState.Buffering ? "Connecting…" : "● LIVE";
     }
     private void PostToUi(Action action)
@@ -819,12 +871,35 @@ public sealed partial class MainForm : Form
     }
     // Paused: a film or episode shows its poster and title in place of the picture, and full screen brings back the
     // controls (the timeline and the button out of full screen) until playback resumes.
+    //
+    // wantPaused is what the viewer asked for. VLC carries a pause out on its own thread, later, and drops one made
+    // while a stream is still opening; so the page follows the request and VLC is reminded until it agrees.
+    private bool wantPaused, spaceDown, spaceHandled;
+    private DateTime lastPauseToggle;
+    private void TogglePause()
+    {
+        if (current == null) return;
+        if (player.State is VLCState.Ended or VLCState.Stopped or VLCState.Error) { Play(current); return; }
+        // A bouncing button or an accidental double click counts once.
+        if (DateTime.UtcNow - lastPauseToggle < TimeSpan.FromMilliseconds(250)) return;
+        lastPauseToggle = DateTime.UtcNow;
+        wantPaused = !wantPaused;
+        player.SetPause(wantPaused);
+        SyncPauseState();
+    }
     private void SyncPauseState()
     {
         if (resourcesDisposed || IsDisposed) return;
-        bool paused = current != null && player.State == VLCState.Paused;
+        var state = player.State;
+        bool stopped = state is VLCState.Ended or VLCState.Stopped or VLCState.Error;
+        if (stopped) wantPaused = false;
+        else if (current != null && wantPaused && state == VLCState.Playing && player.CanPause) player.SetPause(true);
+        else if (current != null && !wantPaused && state == VLCState.Paused) player.SetPause(false);
+        bool paused = current != null && wantPaused;
+        pause.Text = current == null || paused || stopped ? "▶  Play" : "Ⅱ  Pause";
         bool card = paused && current!.Kind is "Movies" or "Series";
-        if (card && !pauseOverlay.Visible) pauseOverlay.ShowItem(current!, PosterFor(current!), Math.Max(0, player.Time), Math.Max(0, player.Length));
+        if (card) pauseOverlay.SetPosters(PostersFor(current!)); // better artwork can arrive while it is showing
+        if (card && !pauseOverlay.Visible) pauseOverlay.ShowItem(current!, Math.Max(0, player.Time), Math.Max(0, player.Length));
         else if (card) pauseOverlay.SetPosition(Math.Max(0, player.Time), Math.Max(0, player.Length)); // moved along the timeline
         if (card != pauseOverlay.Visible)
         {
@@ -840,13 +915,36 @@ public sealed partial class MainForm : Form
         fullscreenButton.Text = fullscreenText; fullscreenButton.Width = S(immersive ? 170 : 130); fullscreenButton.Active = immersive;
         ApplyResponsiveLayout();
     }
-    // The best poster known for what is playing: the details page's (often the provider's larger one), else the
-    // playlist's artwork for the film or show.
-    private string PosterFor(ChannelItem item)
+    // The posters known for what is playing, best first: the details page's (often the provider's larger one), the
+    // playlist's artwork for the film or show, then TMDb's. The pause screen shows the first that can be loaded.
+    private List<string> PostersFor(ChannelItem item)
     {
-        if (item.Kind == "Movies") return movieBrowser.Current == item && movieBrowser.PosterUrl.Length > 0 ? movieBrowser.PosterUrl : item.ArtworkUrl;
-        if (seriesBrowser.Current is { } open && SeriesCatalog.Key(open) == SeriesCatalog.Key(item) && seriesBrowser.PosterUrl.Length > 0) return seriesBrowser.PosterUrl;
-        return SeriesCardFor(item)?.ArtworkUrl is { Length: > 0 } art ? art : item.ArtworkUrl;
+        var posters = new List<string>();
+        if (item.Kind == "Movies") { if (movieBrowser.Current is { } film && film.Url == item.Url) posters.Add(movieBrowser.PosterUrl); }
+        else
+        {
+            if (seriesBrowser.Current is { } open && SeriesCatalog.Key(open) == SeriesCatalog.Key(item)) posters.Add(seriesBrowser.PosterUrl);
+            posters.Add(SeriesCardFor(item)?.ArtworkUrl ?? "");
+        }
+        posters.Add(item.ArtworkUrl);
+        if (tmdbPoster is { } found && found.Item == item) posters.Add(found.Url);
+        return posters.Where(p => p.Length > 0).Distinct().ToList();
+    }
+    // Loads the poster as playback starts, so it is there the moment the picture is paused.
+    private (ChannelItem Item, string Url)? tmdbPoster;
+    private async void PreparePoster(ChannelItem item)
+    {
+        if (item.Kind is not ("Movies" or "Series")) return;
+        pauseOverlay.SetPosters(PostersFor(item), preload: true);
+        if (!bannerImages.IsConfigured) return;
+        bool series = item.Kind == "Series";
+        var (title, year) = series ? (item.SeriesTitle.Length > 0 ? item.SeriesTitle : item.Name, "") : MovieCatalog.Lookup(item.Name);
+        try
+        {
+            string url = await bannerImages.Poster(title, year, series, lifetime.Token);
+            if (url.Length > 0 && current == item && !resourcesDisposed) { tmdbPoster = (item, url); pauseOverlay.SetPosters(PostersFor(item), preload: true); }
+        }
+        catch (Exception e) when (e is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException or ObjectDisposedException) { } // the other posters remain
     }
     // The show an episode belongs to, with its episodes in order (as on its page). Cached for the current playlist.
     private (List<ChannelItem> Source, string Key, ChannelItem? Card)? seriesCardCache;
@@ -859,6 +957,7 @@ public sealed partial class MainForm : Form
         return card;
     }
     // An episode that plays to its end goes straight on to the next one; after the last, the show's page comes back.
+    // A movie goes back to its own page.
     private ChannelItem? endHandledFor;
     private void OnPlaybackEnded()
     {
@@ -866,6 +965,14 @@ public sealed partial class MainForm : Form
         if (resourcesDisposed || finished == null || player.State != VLCState.Ended || endHandledFor == finished) return;
         endHandledFor = finished;
         CaptureProgress();
+        if (finished.Kind == "Movies")
+        {
+            ShowLibrary();
+            // Already there (with its way back) unless the movie was started from a shelf or stepped to with the controller.
+            if (!movieBrowser.Visible || movieBrowser.Current?.Url != finished.Url)
+            { detailsHistory.Clear(); currentDetails = null; OpenDetails(new DetailsPage(movieBrowser, finished, null), reload: true); }
+            return;
+        }
         if (finished.Kind != "Series" || finished.Episodes.Count > 0) return;
         var show = SeriesCardFor(finished);
         int index = show?.Episodes.FindIndex(e => e.Url == finished.Url) ?? -1;
@@ -991,17 +1098,28 @@ public sealed partial class MainForm : Form
         if (at != lastCursor) { lastCursor = at; lastCursorMove = DateTime.Now; }
         var surface = video.Visible ? (Control)video : radioArt;
         bool overVideo = playback.Visible && surface.Visible && surface.RectangleToScreen(surface.ClientRectangle).Contains(at);
-        bool hide = (immersive || fullscreen) && overVideo && player.State != VLCState.Paused && ActiveForm == this && DateTime.Now - lastCursorMove > TimeSpan.FromSeconds(2);
+        bool hide = (immersive || fullscreen) && overVideo && !wantPaused && !tracksMenu.Visible && ActiveForm == this && DateTime.Now - lastCursorMove > TimeSpan.FromSeconds(2);
         if (hide == cursorHidden) return;
         cursorHidden = hide;
         if (hide) Cursor.Hide(); else Cursor.Show();
     }
     private void ShowGamesMenu()
     {
+        if (activeGame != null && fullScreenPage == activeGame) SetPageFullScreen(activeGame, gameView, false);
         if (activeGame != null) { gameView.Controls.Remove(activeGame); activeGame.Dispose(); activeGame = null; }
         gameView.Visible = false; gamesMenu.Visible = true;
         foreach (Control c in gamesPanel.Controls) if (c is BufferedPanel header && header.Dock == DockStyle.Top) header.Visible = true;
         gamesMenu.Invalidate(); gamesMenu.Focus();
+    }
+    // The window's own Back: a Nintendo game is saved first. If its page doesn't answer, it closes anyway.
+    private async void LeaveGame()
+    {
+        if (activeGame is WebGameHost { PlaysRoms: true } game)
+        {
+            game.SaveAndLeave(); await Task.Delay(3000);
+            if (IsDisposed || activeGame != game) return;
+        }
+        ShowGamesMenu();
     }
     private void LaunchGame(GameInfo info)
     {
@@ -1009,6 +1127,11 @@ public sealed partial class MainForm : Form
         activeGame = info.Create(); activeGame.Dock = DockStyle.Fill;
         // Deferred: the request arrives inside a WebView2 callback, and leaving disposes that WebView2.
         if (activeGame is WebGameHost web) web.BackRequested += (_, _) => BeginInvoke(() => { if (activeGame == web) ShowGamesMenu(); });
+        if (activeGame is WebGameHost page) page.FullScreenRequested += (_, on) => BeginInvoke(() =>
+        {
+            if (activeGame != page || on == (fullScreenPage == page)) return;
+            SetPageFullScreen(page, gameView, on); page.Focus();
+        });
         if (activeGame is GameBase game) game.BackRequested += (_, _) => BeginInvoke(() => { if (activeGame == game) ShowGamesMenu(); });
         gameView.Controls.Add(activeGame); activeGame.BringToFront();
         gameTitle.Text = info.Title; gameHelp.Text = info.Help;
@@ -1030,7 +1153,8 @@ public sealed partial class MainForm : Form
     }
     // Firefox is shown exactly over the YouTube area only while that view is on screen.
     // Leaving YouTube for another section pauses whatever it was playing (the hidden window would otherwise keep
-    // playing out of sight); coming back resumes it. Minimizing STREAM leaves it playing.
+    // playing out of sight); coming back resumes it, unless Music is playing: looking around YouTube doesn't stop
+    // the music, only a video that starts there does. Minimizing STREAM leaves it playing.
     private bool inYouTube;
     private void SyncYouTube()
     {
@@ -1038,7 +1162,7 @@ public sealed partial class MainForm : Form
         if (youTubeWeb != null)
         {
             // The built-in player hides with the view by itself; only pause and resume are needed.
-            if (inView && !inYouTube) youTubeWeb.ResumeMedia();
+            if (inView && !inYouTube) { if (musicWeb?.IsPlaying != true) youTubeWeb.ResumeMedia(); }
             else if (!inView && inYouTube) { if (youTubeFullScreen) SetYouTubeFullScreen(false); youTubeWeb.PauseMedia(); }
             inYouTube = inView;
             return;
@@ -1055,10 +1179,13 @@ public sealed partial class MainForm : Form
     // YouTube in WebView2 (no Firefox on this PC). Fullscreen videos take the whole screen, like the player's
     // fullscreen: the browser moves onto the window itself, which goes borderless over the monitor.
     private YouTubeWebHost? youTubeWeb;
-    private bool youTubeFullScreen;
-    private Rectangle youTubeRestoreBounds;
-    private FormWindowState youTubeRestoreState;
-    private Size youTubeRestoreMinimum;
+    // The page that is full screen (YouTube's, or Music's visuals), and the window as it was before.
+    private Control? fullScreenPage;
+    private bool youTubeFullScreen => fullScreenPage != null && fullScreenPage == youTubeWeb;
+    private bool musicFullScreen => fullScreenPage != null && fullScreenPage == musicWeb;
+    private Rectangle pageRestoreBounds;
+    private FormWindowState pageRestoreState;
+    private Size pageRestoreMinimum;
     private void StartYouTubeWeb()
     {
         if (youTubeWeb != null) return;
@@ -1066,27 +1193,49 @@ public sealed partial class MainForm : Form
         youTubeWeb = new YouTubeWebHost { Dock = DockStyle.Fill };
         youTubeWeb.FullScreenChanged += (_, on) => BeginInvoke(() => SetYouTubeFullScreen(on));
         youTubeWeb.ProblemChanged += (_, _) => BeginInvoke(() => status.Text = youTubeWeb?.Problem ?? "");
+        youTubeWeb.MediaStarted += (_, _) => { if (inYouTube) musicWeb?.PauseMedia(); };
         youTubePanel.Controls.Add(youTubeWeb); youTubeWeb.BringToFront();
         SyncYouTube();
+    }
+    // Firefox doesn't say when a video starts, so while YouTube is on screen and Music plays, it is asked every second.
+    private bool checkingFirefox;
+    private async void PauseMusicForFirefox()
+    {
+        if (checkingFirefox || !inYouTube || musicWeb?.IsPlaying != true || !youTube.IsRunning) return;
+        checkingFirefox = true;
+        try { if (await youTube.IsPlayingAsync() && inYouTube && !resourcesDisposed) musicWeb?.PauseMedia(); }
+        finally { checkingFirefox = false; }
     }
     private void SetYouTubeFullScreen(bool on)
     {
         if (youTubeWeb == null || on == youTubeFullScreen || (on && !inYouTube)) return;
-        youTubeFullScreen = on;
+        if (!on) youTubeWeb.ExitFullScreen();
+        SetPageFullScreen(youTubeWeb, youTubePanel, on);
+    }
+    private void SetMusicFullScreen(bool on)
+    {
+        if (musicWeb == null || on == musicFullScreen || (on && view != "Music")) return;
+        if (!on) musicWeb.ExitFullScreen();
+        SetPageFullScreen(musicWeb, musicPanel, on);
+        if (view == "Music") musicWeb.Focus(); // moving it drops the focus, and Esc leaves full screen from there
+    }
+    private void SetPageFullScreen(Control page, Control home, bool on)
+    {
+        if (on && fullScreenPage != null) return;
+        fullScreenPage = on ? page : null;
         SuspendLayout();
         if (on)
         {
-            youTubeRestoreState = WindowState; youTubeRestoreBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-            youTubeRestoreMinimum = MinimumSize;
-            youTubePanel.Controls.Remove(youTubeWeb); Controls.Add(youTubeWeb); youTubeWeb.BringToFront();
+            pageRestoreState = WindowState; pageRestoreBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            pageRestoreMinimum = MinimumSize;
+            home.Controls.Remove(page); Controls.Add(page); page.BringToFront();
             MinimumSize = Size.Empty; WindowState = FormWindowState.Normal; Bounds = Screen.FromHandle(Handle).Bounds; TopMost = true;
         }
         else
         {
-            youTubeWeb.ExitFullScreen();
-            Controls.Remove(youTubeWeb); youTubePanel.Controls.Add(youTubeWeb); youTubeWeb.BringToFront();
-            TopMost = false; WindowState = FormWindowState.Normal; MinimumSize = youTubeRestoreMinimum; Bounds = youTubeRestoreBounds;
-            if (youTubeRestoreState == FormWindowState.Maximized) WindowState = FormWindowState.Maximized;
+            Controls.Remove(page); home.Controls.Add(page); page.BringToFront();
+            TopMost = false; WindowState = FormWindowState.Normal; MinimumSize = pageRestoreMinimum; Bounds = pageRestoreBounds;
+            if (pageRestoreState == FormWindowState.Maximized) WindowState = FormWindowState.Maximized;
         }
         ResumeLayout(true); ApplyResponsiveLayout();
     }
@@ -1095,7 +1244,7 @@ public sealed partial class MainForm : Form
     private async void ResumeYouTubeSoon()
     {
         await Task.Delay(400);
-        if (inYouTube && !resourcesDisposed) await youTube.ResumeMediaAsync();
+        if (inYouTube && !resourcesDisposed && musicWeb?.IsPlaying != true) await youTube.ResumeMediaAsync();
     }
     private void SaveSettings()
     {
@@ -1226,6 +1375,13 @@ public sealed partial class MainForm : Form
         if (search.Focused && keyData == Keys.Down && grid.Visible) { grid.Focus(); return true; }
         if (keyData == Keys.Escape)
         {
+            if (musicFullScreen) { SetMusicFullScreen(false); return true; }
+            // Nintendo has a menu of its own on Esc, and saves before it leaves.
+            if (activeGame is WebGameHost { PlaysRoms: true } && gameView.Visible)
+            {
+                if (focusedNav == null) return base.ProcessCmdKey(ref msg, keyData);
+                activeGame.Focus(); return true;
+            }
             if (activeGame != null && gameView.Visible) { ShowGamesMenu(); return true; }
             if (inNews && library.Visible && grid.Visible && !playback.Visible) { ExitNews(); return true; }
             if (immersive) { ToggleImmersive(); return true; }
@@ -1339,7 +1495,7 @@ public sealed partial class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !resourcesDisposed) { resourcesDisposed = true; lifetime.Cancel(); metadataClient.Dispose(); omdbClient.Dispose(); people.Dispose(); languageDirectory.Dispose(); bannerImages.Dispose(); radioRequest?.Cancel(); radioRequest?.Dispose(); radio.Dispose(); news.Dispose(); youTube.Dispose(); activeGame?.Dispose(); cursorTimer.Dispose(); padTimer.Dispose(); if (cursorHidden) Cursor.Show(); windowTips.Dispose(); ticker.Dispose(); debounce.Dispose(); video.MediaPlayer = null; WaitForStop(); player.Dispose(); vlc.Dispose(); http.Dispose(); lifetime.Dispose(); }
+        if (disposing && !resourcesDisposed) { resourcesDisposed = true; lifetime.Cancel(); metadataClient.Dispose(); omdbClient.Dispose(); people.Dispose(); languageDirectory.Dispose(); bannerImages.Dispose(); radioRequest?.Cancel(); radioRequest?.Dispose(); radio.Dispose(); news.Dispose(); youTube.Dispose(); activeGame?.Dispose(); cursorTimer.Dispose(); padTimer.Dispose(); if (cursorHidden) Cursor.Show(); windowTips.Dispose(); tracksMenu.Dispose(); ticker.Dispose(); debounce.Dispose(); video.MediaPlayer = null; WaitForStop(); player.Dispose(); vlc.Dispose(); http.Dispose(); lifetime.Dispose(); }
         base.Dispose(disposing);
     }
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();

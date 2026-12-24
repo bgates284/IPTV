@@ -24,6 +24,8 @@ internal sealed class YouTubeWebHost : Control
     /// <summary>A video went fullscreen (true) or left it (false).</summary>
     public event EventHandler<bool>? FullScreenChanged;
     public event EventHandler? ProblemChanged;
+    /// <summary>A video started playing with sound (the muted previews on YouTube's home page don't count).</summary>
+    public event EventHandler? MediaStarted;
 
     public YouTubeWebHost()
     {
@@ -38,7 +40,7 @@ internal sealed class YouTubeWebHost : Control
     {
         try
         {
-            var options = new CoreWebView2EnvironmentOptions("--disable-direct-composition") { AreBrowserExtensionsEnabled = true };
+            var options = new CoreWebView2EnvironmentOptions("--disable-direct-composition --disable-skia-graphite") { AreBrowserExtensionsEnabled = true };
             var environment = await CoreWebView2Environment.CreateAsync(null, DataDir, options);
             await web.EnsureCoreWebView2Async(environment);
             if (IsDisposed) return;
@@ -50,6 +52,8 @@ internal sealed class YouTubeWebHost : Control
             core.ContainsFullScreenElementChanged += (_, _) => FullScreenChanged?.Invoke(this, core.ContainsFullScreenElement);
             core.ProcessFailed += (_, e) => { if (!IsDisposed && e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) { web.Visible = false; status.Visible = true; status.Text = "YouTube stopped unexpectedly. Open another section and come back to restart it."; } };
             core.NavigationCompleted += (_, _) => { status.Visible = false; web.Visible = true; };
+            core.WebMessageReceived += (_, e) => { if (e.WebMessageAsJson == "\"playing\"") MediaStarted?.Invoke(this, EventArgs.Empty); };
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(PlayingScript);
             await EnsureAdBlockAsync(core.Profile);
             if (IsDisposed) return;
             core.Navigate(FirefoxHost.HomeUrl);
@@ -109,7 +113,14 @@ internal sealed class YouTubeWebHost : Control
         }
     }
 
-    private const string PauseScript = "(() => { let n = 0; for (const v of document.querySelectorAll('video')) if (!v.paused) { v.pause(); v.dataset.streamPaused = '1'; n++; } return n; })()";
+    private const string PlayingScript = """
+        (() => {
+          if (window.top !== window) return;
+          const check = (e) => { const v = e.target; if (v instanceof HTMLMediaElement && !v.paused && !v.muted && v.volume > 0) try { chrome.webview.postMessage('playing'); } catch (x) {} };
+          for (const name of ['playing', 'volumechange']) document.addEventListener(name, check, true);
+        })();
+        """;
+    private const string PauseScript = "(() => { let n = 0; for (const v of document.querySelectorAll('video')) if (v.paused) delete v.dataset.streamPaused; else { v.pause(); v.dataset.streamPaused = '1'; n++; } return n; })()";
     private const string ResumeScript = "(() => { for (const v of document.querySelectorAll('video[data-stream-paused]')) { delete v.dataset.streamPaused; v.play().catch(() => {}); } })()";
     /// <summary>Pauses whatever is playing (leaving the YouTube view); <see cref="ResumeMedia"/> plays it again.</summary>
     public void PauseMedia() { if (web.CoreWebView2 != null) _ = TryScript(PauseScript); }

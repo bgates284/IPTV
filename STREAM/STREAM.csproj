@@ -31,6 +31,8 @@
     <Content Include="..\STREAM.Web\wwwroot\games\headcount\**\*" Link="games\headcount\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\rebound\**\*" Link="games\rebound\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\showdown\**\*" Exclude="..\STREAM.Web\wwwroot\games\showdown\_*" Link="games\showdown\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Nintendo, Super Nintendo and All Consoles: the emulators' page. The games themselves stay in the user's Games folder and are never included. -->
+    <Content Include="..\STREAM.Web\wwwroot\games\nintendo\**\*" Exclude="..\STREAM.Web\wwwroot\games\nintendo\**\*.nes;..\STREAM.Web\wwwroot\games\nintendo\**\*.sfc;..\STREAM.Web\wwwroot\games\nintendo\**\*.smc;..\STREAM.Web\wwwroot\games\nintendo\**\*.zip" Link="games\nintendo\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Radio visuals: the web app's visualizer page, shown in WebView2 by RadioVisualsHost. -->
     <Content Include="..\STREAM.Web\wwwroot\visuals\**\*" Link="web\visuals\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\js\visualizer.js" Link="web\js\visualizer.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

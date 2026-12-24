@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nintendo</title>
+<!-- Console and arcade games from the PC's own Games folder (system=snes for one console, system=all to choose one): its own page, shared by the web app (in an iframe) and the desktop app
+     (in WebView2), like the 3D games. Query: accent=RRGGBB (theme colour). The emulator is in vendor (see its README). -->
+<style>
+  :root { --accent: #00f2fe; --bg: #0f111a; --surface: #181b28; --raised: #242838; --muted: #a3a9c4; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: #fff; font: 15px/1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; border-radius: 10px; background: var(--raised); min-height: 40px; padding: 0 16px; white-space: nowrap; }
+  button:hover { filter: brightness(1.2); }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #library { height: 100%; display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; }
+  #tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  #tabs button[aria-pressed=true] { background: var(--accent); color: #0b0d16; font-weight: 600; }
+  #search { flex: 1; min-width: 140px; max-width: 420px; height: 40px; border: 1px solid transparent; border-radius: 10px; background: var(--surface); padding: 0 14px; outline: none; user-select: text; -webkit-user-select: text; }
+  #search:focus { border-color: var(--accent); }
+  #count { color: var(--muted); margin-left: auto; }
+  #grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 14px; padding: 6px 16px 20px; }
+  .card { position: relative; display: block; min-height: 0; min-width: 0; padding: 8px; text-align: left; background: var(--surface); border-radius: 12px; white-space: normal; }
+  .card .art { position: relative; display: grid; place-content: center; width: 100%; aspect-ratio: 4/3; border-radius: 8px; overflow: hidden; background: #05060c; }
+  .card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  /* A cartridge, for games with no picture yet: grey shell, ridges and a label. */
+  .cart { position: relative; width: 92px; height: 100px; border-radius: 5px 5px 2px 2px; background: repeating-linear-gradient(#6d6f78 0 3px, #8f919b 3px 6px) left / 18px 70% no-repeat, #9b9da7; }
+  .cart b { position: absolute; left: 22px; right: 6px; top: 7px; height: 70px; display: grid; place-content: center; text-align: center; border-radius: 3px; background: hsl(var(--hue) 60% 34%); font-size: 22px; }
+  /* The SNES cartridge is wider than tall, with a label across it. */
+  .snes .cart { width: 120px; height: 80px; border-radius: 8px 8px 2px 2px; background: linear-gradient(90deg, #8f919b 0 12px, #a9abb5 12px 108px, #8f919b 108px); }
+  .snes .cart b { left: 20px; right: 20px; top: 8px; height: 46px; }
+  .card .name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 8px 4px 2px; font-size: 14px; min-height: 2.8em; }
+  .card .star { position: absolute; top: 12px; right: 14px; color: #ffcf4d; text-shadow: 0 1px 4px #000; font-size: 18px; }
+  /* A console to choose: pictures of its games behind its name. */
+  .choosing #grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .console .art { display: flex; place-content: normal; aspect-ratio: 16/9; background: linear-gradient(135deg, hsl(var(--hue) 45% 26%), #12141f); }
+  .console .art img { position: static; flex: 1; width: 0; height: 100%; object-fit: cover; opacity: .5; }
+  .console .art b { position: absolute; inset: 0; display: grid; place-content: center; padding: 8px; text-align: center; font-size: 22px; line-height: 1.15; text-shadow: 0 2px 10px #000, 0 0 3px #000; }
+  .console .name { min-height: 0; color: var(--muted); font-size: 13px; }
+  #dot { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 3px solid #fff; background: var(--accent); box-shadow: 0 0 6px #000; pointer-events: none; }
+  #empty { margin: auto; max-width: 520px; text-align: center; color: var(--muted); padding: 20px; }
+  footer { padding: 8px 16px; color: var(--muted); font-size: 13px; background: var(--surface); }
+  .touch footer { display: none; }
+  #play { position: absolute; inset: 0; background: #000; }
+  #screen { position: absolute; inset: 0; }
+  .touch #screen { bottom: 200px; }
+  #screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; image-rendering: pixelated; }
+  #hint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: 94%; padding: 8px 14px; border-radius: 10px; background: rgba(0, 0, 0, .78); font-size: 14px; transition: opacity .4s; pointer-events: none; text-align: center; }
+  #veil { position: absolute; inset: 0; display: grid; place-content: center; background: rgba(5, 6, 12, .78); z-index: 5; }
+  #menu { width: min(380px, 90vw); max-height: 96vh; overflow-y: auto; padding: 20px; border-radius: 16px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; }
+  #menu h2 { margin: 0 0 2px; font-size: 20px; }
+  #menu p { margin: 0 0 6px; color: var(--muted); font-size: 13px; }
+  #menu button { text-align: left; min-height: 44px; flex: none; }
+  #menu button:focus { background: var(--accent); color: #0b0d16; font-weight: 600; outline: none; }
+  #touch { position: absolute; inset: auto 0 0; height: 190px; z-index: 3; touch-action: none; }
+  #touch b { position: absolute; height: 56px; width: 56px; display: grid; place-content: center; border-radius: 28px; background: rgba(255, 255, 255, .16); border: 1px solid rgba(255, 255, 255, .3); touch-action: none; font-size: 18px; }
+  #toast { position: absolute; left: 50%; top: 20px; transform: translateX(-50%); z-index: 9; padding: 10px 16px; border-radius: 10px; background: var(--raised); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="library">
+  <header>
+    <button id="home" hidden></button>
+    <div id="tabs" role="group" aria-label="Show"></div>
+    <input id="search" type="search" placeholder="Search games" aria-label="Search games" autocomplete="off" spellcheck="false">
+    <span id="count"></span>
+  </header>
+  <div id="grid"></div>
+  <p id="empty" hidden></p>
+  <footer>Controller: D-pad or stick move · Ⓐ play · Ⓧ favorite · L1 R1 previous / next letter · ⋯ change list · Ⓑ back</footer>
+</div>
+<div id="play" hidden>
+  <div id="screen"></div>
+  <div id="touch" hidden></div>
+  <div id="hint"></div>
+</div>
+<div id="veil" hidden><div id="menu" role="dialog" aria-modal="true"></div></div>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="game.js"></script>
+</body>
+</html>

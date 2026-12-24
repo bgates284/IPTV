@@ -31,6 +31,9 @@ export function loadSettings() {
     liveLanguage: typeof s.liveLanguage === "string" ? s.liveLanguage : "",
     // Movies order: "newest" (last uploaded first) or "az".
     movieSort: s.movieSort === "az" ? "az" : "newest",
+    // Audio track and subtitles last chosen, by name ("off": no subtitles); empty leaves it to the stream.
+    audioTrack: typeof s.audioTrack === "string" ? s.audioTrack : "",
+    subtitleTrack: typeof s.subtitleTrack === "string" ? s.subtitleTrack : "",
   };
 }
 export function saveSettings(settings) {

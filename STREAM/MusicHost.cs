@@ -23,7 +23,21 @@ internal sealed class MusicHost : Control
     private readonly Label status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 12), Text = "Starting Music…" };
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(60) }, catalog = MusicCatalog.CreateClient();
     private string wanted = "";
-    private bool ready;
+    private bool ready, held;
+    // Visuals: while the page shows them, it is sent what the speakers play, about 30 times a second.
+    private readonly SoundListener sound = new();
+    private readonly System.Windows.Forms.Timer frameTimer = new() { Interval = 33 };
+    private bool visuals;
+    /// <summary>The visuals ask to fill the screen (true) or to leave it (false); the window does it, not the browser.</summary>
+    public event EventHandler<bool>? FullScreenChanged;
+    /// <summary>Leaves full screen from STREAM's side.</summary>
+    public void ExitFullScreen() => Post(new { type = "exit-fullscreen" });
+    private void SyncVisuals()
+    {
+        if (visuals && ready && Visible) { sound.Start(); frameTimer.Start(); } else { frameTimer.Stop(); sound.Stop(); }
+    }
+    /// <summary>A song is playing, or the next one is on its way (not paused, and the queue hasn't ended).</summary>
+    public bool IsPlaying => wanted.Length > 0 && !held;
 
     /// <summary>A note for the status bar (ad blocking couldn't be set up); empty when all is well.</summary>
     public string Problem { get; private set; } = "";
@@ -35,6 +49,9 @@ internal sealed class MusicHost : Control
         http.DefaultRequestHeaders.UserAgent.ParseAdd("STREAM-IPTV/1.0");
         page.Visible = false;
         Controls.Add(page); Controls.Add(status); Controls.Add(player);
+        // Leaving the Music section hides the panel around this, which raises no event here; showing it does.
+        frameTimer.Tick += (_, _) => { if (!Visible) SyncVisuals(); else if (sound.Frame() is { } frame) PostJson(frame); };
+        VisibleChanged += (_, _) => SyncVisuals();
         HandleCreated += async (_, _) => await StartAsync();
     }
 
@@ -42,10 +59,10 @@ internal sealed class MusicHost : Control
     {
         try
         {
-            string root = Path.Combine(AppContext.BaseDirectory, "web", "music");
-            if (!File.Exists(Path.Combine(root, "index.html"))) { status.Text = "Music's files are missing from this copy of STREAM."; return; }
+            string root = Path.Combine(AppContext.BaseDirectory, "web"); // the page, and the visualizer it shares with radio
+            if (!File.Exists(Path.Combine(root, "music", "index.html"))) { status.Text = "Music's files are missing from this copy of STREAM."; return; }
             // Songs start from the page's buttons, which the player's own view never sees as a click.
-            var options = new CoreWebView2EnvironmentOptions("--disable-direct-composition --autoplay-policy=no-user-gesture-required") { AreBrowserExtensionsEnabled = true };
+            var options = new CoreWebView2EnvironmentOptions("--disable-direct-composition --disable-skia-graphite --autoplay-policy=no-user-gesture-required") { AreBrowserExtensionsEnabled = true };
             var environment = await CoreWebView2Environment.CreateAsync(null, DataDir, options);
             await player.EnsureCoreWebView2Async(environment);
             await page.EnsureCoreWebView2Async(environment);
@@ -55,8 +72,8 @@ internal sealed class MusicHost : Control
             play.Settings.AreDevToolsEnabled = false; play.Settings.IsStatusBarEnabled = false;
             play.NewWindowRequested += (_, e) => e.Handled = true;
             play.WebMessageReceived += OnPlayerMessage;
-            // A newly opened page starts at the default volume.
-            play.DOMContentLoaded += (_, _) => _ = RunAsync($"window.__stream && window.__stream.setVolume({volume})");
+            // A newly opened page starts at the default volume, and doesn't know of a pause made while it was opening.
+            play.DOMContentLoaded += (_, _) => _ = RunAsync($"window.__stream && (window.__stream.setVolume({volume}), {(held ? "window.__stream.pause()" : "0")})");
             await play.AddScriptToExecuteOnDocumentCreatedAsync(PlayerScript);
             if (!await YouTubeWebHost.InstallAdBlockAsync(play.Profile, DataDir, http))
             {
@@ -72,8 +89,9 @@ internal sealed class MusicHost : Control
             core.WebMessageReceived += OnPageMessage;
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.NavigationCompleted += (_, _) => { status.Visible = false; page.Visible = true; page.BringToFront(); };
-            core.ProcessFailed += (_, _) => { if (IsDisposed) return; ready = false; page.Visible = false; status.Visible = true; status.Text = "Music stopped unexpectedly. Restart STREAM to open it again."; };
-            core.Navigate($"https://{Host}/index.html?{ThemeQuery()}");
+            core.ProcessFailed += (_, e) => { if (IsDisposed || e.ProcessFailedKind is not (CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)) return; // the browser restarts its other processes by itself
+                ready = false; SyncVisuals(); FullScreenChanged?.Invoke(this, false); page.Visible = false; status.Visible = true; status.Text = "Music stopped unexpectedly. Restart STREAM to open it again."; };
+            core.Navigate($"https://{Host}/music/index.html?{ThemeQuery()}");
         }
         catch (WebView2RuntimeNotFoundException)
         {
@@ -112,13 +130,15 @@ internal sealed class MusicHost : Control
             switch (type.GetString())
             {
                 case "ready": ready = true; SendLibrary(); break;
+                case "visuals": visuals = msg.TryGetProperty("on", out var on) && on.ValueKind == JsonValueKind.True; SyncVisuals(); break;
+                case "fullscreen": FullScreenChanged?.Invoke(this, msg.TryGetProperty("on", out var full) && full.ValueKind == JsonValueKind.True); break;
                 case "search": _ = SearchAsync(Text("q"), n); break;
                 case "radio": _ = RadioAsync(Text("id"), n); break;
                 case "home": _ = HomeAsync(n); break;
                 case "collection": _ = CollectionAsync(Text("id"), n); break;
                 case "play": Play(Text("id")); break;
-                case "pause": PlayerCall("pause()"); break;
-                case "resume": PlayerCall("play()"); break;
+                case "pause": held = true; PlayerCall("pause()"); break;
+                case "resume": held = false; PlayerCall("play()"); break;
                 case "seek": PlayerCall(FormattableString.Invariant($"seek({Math.Max(0, Number("t")):0.###})")); break;
                 case "volume": PlayerCall(FormattableString.Invariant($"setVolume({Math.Clamp((int)Number("v"), 0, 100)})")); break;
                 case "stop": wanted = ""; player.CoreWebView2?.Navigate("about:blank"); break;
@@ -256,7 +276,7 @@ internal sealed class MusicHost : Control
     private async void Play(string id)
     {
         if (!MusicCatalog.IsVideoId(id) || player.CoreWebView2 == null) return;
-        wanted = id;
+        wanted = id; held = false;
         try
         {
             // The page that is already open can change songs itself, which is quicker than opening another.
@@ -278,7 +298,12 @@ internal sealed class MusicHost : Control
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
     }
     /// <summary>Pauses the song (something else in STREAM is about to play); the page's play button resumes it.</summary>
-    public void PauseMedia() => PlayerCall("pause()");
+    public void PauseMedia()
+    {
+        // The page is told too, so that its queue doesn't go on to another song over what is about to play.
+        if (ready) Post(new { type = "interrupt" });
+        held = true; PlayerCall("pause()");
+    }
 
     private void OnPlayerMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -306,7 +331,7 @@ internal sealed class MusicHost : Control
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); if (page.Visible) page.Focus(); }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { page.Dispose(); player.Dispose(); http.Dispose(); catalog.Dispose(); }
+        if (disposing) { frameTimer.Dispose(); sound.Dispose(); page.Dispose(); player.Dispose(); http.Dispose(); catalog.Dispose(); }
         base.Dispose(disposing);
     }
 }

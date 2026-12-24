@@ -126,10 +126,12 @@
       <span class="compact-hide muted vol-label">VOL</span>
       <input id="volume" class="compact-hide" type="range" min="0" max="100" value="80" aria-label="Volume">
       <button id="player-favorite" class="btn">☆ Favorite</button>
+      <button id="tracks-button" class="btn" hidden aria-haspopup="menu" title="Choose the audio track and subtitles (A: next audio, S: subtitles on / off)">Audio &amp; subtitles</button>
       <button id="visuals-button" class="btn" hidden title="Music visuals for radio">♫ &nbsp;Visuals: Off</button>
       <button id="guide-button" class="btn compact-hide">Guide</button>
       <button id="expand-button" class="btn compact-hide">⛶ &nbsp;Expand</button>
       <button id="fullscreen-button" class="btn">⛶ &nbsp;Fullscreen</button>
+      <div id="tracks-menu" role="menu" aria-label="Audio and subtitles" hidden></div>
     </div>
   </section>
 </div>

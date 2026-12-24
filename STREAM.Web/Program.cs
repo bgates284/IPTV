@@ -35,7 +35,13 @@ contentTypes.Mappings[".fbx"] = "application/octet-stream";
 app.UseStaticFiles(new StaticFileOptions
 {
     ContentTypeProvider = contentTypes,
-    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache"
+    OnPrepareResponse = ctx =>
+    {
+        var headers = ctx.Context.Response.Headers;
+        headers.CacheControl = "no-cache";
+        // The console games' page: these let the PSP emulator use several processor cores, when it is a page of its own.
+        if (ctx.Context.Request.Path.StartsWithSegments("/games")) { headers["Cross-Origin-Opener-Policy"] = "same-origin"; headers["Cross-Origin-Embedder-Policy"] = "require-corp"; headers["Cross-Origin-Resource-Policy"] = "same-origin"; }
+    }
 });
 
 // desktopImport: this server runs on the PC that has the desktop app's files, so the page may offer to import them.
@@ -69,6 +75,12 @@ app.MapGet("/api/music/radio", async (string? id) =>
     catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
     { return Results.Json(new { items = Array.Empty<STREAM.MusicCatalog.Track>() }); }
 });
+
+// The consoles' tiles in Games: the games in this PC's Games folder (see RomLibrary), which the page in wwwroot/games/nintendo plays.
+app.MapGet("/api/roms/list", (string? system) => system == STREAM.RomLibrary.All ? Results.Json(new { consoles = STREAM.RomLibrary.Shelves() }) : Results.Json(new { games = STREAM.RomLibrary.List(system ?? STREAM.RomLibrary.Nes) }));
+app.MapGet("/api/roms/file", (string? path) => STREAM.RomLibrary.Resolve(path ?? "") is { } file
+    ? Results.File(file, Path.GetExtension(file).ToLowerInvariant() switch { ".png" => "image/png", ".jpg" => "image/jpeg", _ => "application/octet-stream" })
+    : Results.NotFound());
 
 app.MapGet("/api/proxy", async (HttpContext ctx, IHttpClientFactory factory, string url, int? hls) =>
 {
