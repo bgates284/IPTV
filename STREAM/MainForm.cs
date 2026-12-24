@@ -37,6 +37,7 @@ public sealed partial class MainForm : Form
     private readonly CategoryPicker categories = new();
     private readonly Label heading = Label("Live TV", 22, Theme.Text);
     private readonly Label status = Label("No playlist loaded", 9, Theme.Muted);
+    private readonly Label sidebarHint = Label("", 9, Theme.Muted);
     private readonly Label clock = Label("", 10, Theme.Muted);
     private readonly Label now = Label("Choose something to watch", 15, Theme.Text);
     private readonly Label timing = Label("00:00 / LIVE", 9, Theme.Muted);
@@ -313,7 +314,7 @@ public sealed partial class MainForm : Form
             b.AccessibleName = name; windowTips.SetToolTip(b, name);
             b.SetBounds(12, 124+i*54, 152, 48); nav[name] = b; sidebar.Controls.Add(b);
         }
-        var hint = Label("PERSONAL LIBRARY\nRight-click: favorite\nF11  Fullscreen\nEsc  Return", 9, Theme.Muted);
+        var hint = sidebarHint; hint.Text = "PERSONAL LIBRARY\nRight-click: favorite\nF11  Fullscreen\nEsc  Return";
         hint.Dock = DockStyle.Bottom; hint.Height = 110; hint.Padding = new Padding(16, 0, 8, 20); sidebar.Controls.Add(hint);
         wideSidebarOnly.AddRange(new Control[] { brand, caption, hint });
         // The hint sits under the nav buttons; drop it rather than overlap them on short windows.
@@ -448,12 +449,12 @@ public sealed partial class MainForm : Form
         if (view == "Favorites")
         {
             string kind = favoriteKind switch { FavMovies => "movies", FavShows => "shows", FavLive => "channels or stations", _ => "items" };
-            grid.EmptyMessage = $"No favorite {kind} yet. Right-click a card, or use Add to Favorites on its details page.";
+            grid.EmptyMessage = $"No favorite {kind} yet. {FavoriteHow}, or use Add to Favorites on its details page.";
             return;
         }
         grid.EmptyMessage = !shelves || shelf == ShelfAll ? ChannelGrid.DefaultEmptyMessage
             : shelf == ShelfRecent ? $"No recently watched {noun} yet. Anything you start watching appears here, even after closing the app."
-            : $"No favorite {noun} yet. Right-click a card, or use Add to Favorites on its details page.";
+            : $"No favorite {noun} yet. {FavoriteHow}, or use Add to Favorites on its details page.";
     }
     // Title, shelves, search and category picker share one row when the width allows (e.g. maximized);
     // narrower windows wrap shelves and then search onto further rows instead of clipping them.
@@ -1124,6 +1125,7 @@ public sealed partial class MainForm : Form
     private void LaunchGame(GameInfo info)
     {
         if (activeGame != null) { gameView.Controls.Remove(activeGame); activeGame.Dispose(); }
+        GamePads.LeadWithPressed();
         activeGame = info.Create(); activeGame.Dock = DockStyle.Fill;
         // Deferred: the request arrives inside a WebView2 callback, and leaving disposes that WebView2.
         if (activeGame is WebGameHost web) web.BackRequested += (_, _) => BeginInvoke(() => { if (activeGame == web) ShowGamesMenu(); });

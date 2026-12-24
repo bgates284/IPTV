@@ -1,7 +1,7 @@
 // Game controllers through the browser's Gamepad API, shared by every game (the canvas games in js/games.js and the
 // 3D pages). Wired or Bluetooth makes no difference here. Pads the browser recognises (Stadia, Xbox, PlayStation and
 // most others) come in its "standard" layout; for any other pad the same button numbers are assumed and a D-pad
-// reported as a hat axis is read too. Pads are numbered in the order they were connected: the first is player 1.
+// reported as a hat axis is read too. The one that starts a game is player 1.
 // Browsers only reveal a controller once one of its buttons has been pressed while the page is open.
 
 const NAMES = ["a", "b", "x", "y", "l1", "r1", "l2", "r2", "select", "start", "l3", "r3", "up", "down", "left", "right"];
@@ -46,12 +46,29 @@ function n64Pad(p) {
   };
 }
 
-/** The connected controllers, in connection order. */
+// Player 1 is the controller that started the game, not the one that happened to be connected first. The desktop app
+// puts it first itself; between the web app's pages it is remembered for the visit.
+const inApp = !!window.chrome?.webview;
+let lead = null;
+try { const kept = inApp ? null : sessionStorage.getItem("stream:lead-pad"); if (kept !== null) lead = +kept; } catch { /* no storage */ }
+/** Makes a controller (its `index`) player 1. */
+export function setLead(index) {
+  if (index === undefined || index === lead) return;
+  lead = index; try { if (!inApp) sessionStorage.setItem("stream:lead-pad", index); } catch { /* no storage */ }
+}
+/** Makes whichever controller has just been pressed player 1; false if none was. */
+export function leadPressed(states) {
+  const s = states.find((s) => NAMES.some((n) => s.pressed(n)));
+  if (s) setLead(s.index); return !!s;
+}
+const leadFirst = (pads) => { const i = pads.findIndex((p) => p.index === lead); return i > 0 ? [pads[i], ...pads.slice(0, i), ...pads.slice(i + 1)] : pads; };
+
+/** The connected controllers: player 1's first, the others in connection order. */
 export function connectedPads() {
-  if (hostPads && performance.now() - hostAt < 1000) return hostPads;
+  if (hostPads && performance.now() - hostAt < 1000) return leadFirst(hostPads);
   let list = [];
   try { list = navigator.getGamepads ? [...navigator.getGamepads()] : []; } catch { list = []; }
-  return list.filter((p) => p && p.connected && p.buttons.length >= 4).map((p) => (isN64(p) ? n64Pad(p) : p));
+  return leadFirst(list.filter((p) => p && p.connected && p.buttons.length >= 4).map((p) => (isN64(p) ? n64Pad(p) : p)));
 }
 
 /** One controller's state: each button by name (a b x y l1 r1 l2 r2 select start l3 r3 up down left right) and the sticks. */
@@ -84,7 +101,7 @@ export function createPads(count = 2) {
     const out = [];
     for (let i = 0; i < count; i++) {
       const p = pads[i], held = readPad(p), was = prev[i] && prev[i].slot === p?.index ? prev[i].held : held;
-      out.push({ connected: !!p, held, pressed: (n) => !!held[n] && !was[n], released: (n) => !held[n] && !!was[n] });
+      out.push({ connected: !!p, index: p?.index, held, pressed: (n) => !!held[n] && !was[n], released: (n) => !held[n] && !!was[n] });
       prev[i] = { slot: p?.index ?? null, held };
     }
     return out;
