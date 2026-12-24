@@ -354,6 +354,14 @@ Equal(Langs(new ChannelItem { Name = "DE: Das Erste" }), "German", "Country tag 
 Equal(Langs(new ChannelItem { Name = "|AR| MBC 1" }), "Arabic", "Language tag in the name");
 Equal(Langs(new ChannelItem { Name = "Some Channel" }), "", "No clue means unknown");
 Equal(PlaylistParser.Parse("#EXTM3U\n#EXTINF:-1 tvg-id=\"CNN.us@SD\" group-title=\"News\",CNN\nhttps://s.example/live/1\n").Single().TvgId, "CNN.us@SD", "tvg-id parsed");
+// Audio tracks and subtitles: readable names, and the remembered choice found again in another film.
+var tracks = TrackChoice.Name(new (int, string?)[] { (-1, "Disable"), (1, "Track 1 - [English]"), (2, "Commentary - [English]"), (3, "Track 3 - [Spanish]"), (4, "Track 4 - [English]"), (5, null) });
+Equal(string.Join("|", tracks.Select(t => t.Id + ":" + t.Name)), "1:English|2:Commentary - [English]|3:Spanish|4:English (2)|5:Track 5", "Track names");
+Equal(TrackChoice.Find(tracks, "spanish"), 3, "Same name");
+Equal(TrackChoice.Find(tracks, "Commentary - [Spanish]"), 3, "Same language");
+Equal(TrackChoice.Find(tracks, "English (2)"), 4, "Numbered name");
+Equal(TrackChoice.Find(tracks, "French"), null, "No match leaves the stream's choice");
+Equal(TrackChoice.Find(tracks, ""), null, "Nothing remembered");
 Console.WriteLine($"Passed {checks} playlist/series/metadata/resume/sort/language checks.");
 
 internal sealed class MetadataHandler(string json) : HttpMessageHandler

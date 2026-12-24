@@ -32,7 +32,68 @@ internal static class GameScores
 }
 
 /// <summary>A game in the menu. Create makes its control: a GameBase, or a WebGameHost for a game that is a web page.</summary>
-internal sealed record GameInfo(string Title, string Tagline, string Help, Func<Control> Create, Action<Graphics, RectangleF> Preview);
+internal sealed record GameInfo(string Title, string Tagline, string Help, Func<Control> Create, Action<Graphics, RectangleF> Preview)
+{
+    /// <summary>The line at the foot of the tile, in place of the best score.</summary>
+    public string Note { get; init; } = "";
+    /// <summary>The heading the tile is listed under in Games.</summary>
+    public string Section { get; init; } = "";
+}
+
+// The consoles' tiles. Their names, help, pictures and colours are in games/nintendo/consoles.json, which STREAM.Web's
+// Games reads too; each picture is a photo of the console's controller (or the machine) on a transparent background.
+internal static class ConsoleTiles
+{
+    public sealed record Console(string Id, string Title, string Tagline, string Help, Action<Graphics, RectangleF> Draw);
+    public static IReadOnlyList<Console> All { get; } = Load();
+
+    private static List<Console> Load()
+    {
+        var list = new List<Console>();
+        try
+        {
+            string folder = Path.Combine(AppContext.BaseDirectory, "games", "nintendo");
+            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "consoles.json")));
+            foreach (var c in doc.RootElement.GetProperty("consoles").EnumerateArray())
+            {
+                string text(string name) => c.TryGetProperty(name, out var v) ? v.GetString() ?? "" : "";
+                var bg = c.GetProperty("bg").EnumerateArray().Select(ColorOf).ToArray();
+                Image? photo = null;
+                try { photo = Image.FromFile(Path.Combine(folder, text("image").Replace('/', Path.DirectorySeparatorChar))); }
+                catch (Exception e) when (e is IOException or OutOfMemoryException or ArgumentException) { Debug.WriteLine(e); }
+                list.Add(new(text("id"), text("title"), text("tagline"), text("help"), (g, r) => Picture(g, r, bg, photo)));
+            }
+        }
+        catch (Exception e) { Debug.WriteLine(e); }
+        return list;
+    }
+
+    private static Color ColorOf(JsonElement e)
+    {
+        string s = e.GetString()!.TrimStart('#'); int v(int at) => Convert.ToInt32(s.Substring(at, 2), 16);
+        return Color.FromArgb(s.Length >= 8 ? v(6) : 255, v(0), v(2), v(4));
+    }
+
+    // The tile's colours, a soft light behind the middle (so dark controllers stand out), and the photo, fitted and centred.
+    private static void Picture(Graphics g, RectangleF r, Color[] bg, Image? photo)
+    {
+        var state = g.Save(); g.SmoothingMode = SmoothingMode.AntiAlias; g.SetClip(r);
+        using (var back = new LinearGradientBrush(r, bg[0], bg[1], 60f)) g.FillRectangle(back, r);
+        using (var glow = new GraphicsPath())
+        {
+            glow.AddEllipse(r.X + r.Width * 0.12f, r.Y - r.Height * 0.05f, r.Width * 0.76f, r.Height * 1.1f);
+            using var light = new PathGradientBrush(glow) { CenterColor = Color.FromArgb(78, 255, 255, 255), SurroundColors = [Color.FromArgb(0, 255, 255, 255)] };
+            g.FillPath(light, glow);
+        }
+        if (photo != null)
+        {
+            float k = Math.Min(r.Width * 0.84f / photo.Width, r.Height * 0.84f / photo.Height), w = photo.Width * k, h = photo.Height * k;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(photo, r.X + (r.Width - w) / 2, r.Y + (r.Height - h) / 2, w, h);
+        }
+        g.Restore(state);
+    }
+}
 
 // Shared game loop: fixed logical play area scaled to fit, ~60 fps timer, Space to start, P to pause,
 // automatic pause when hidden, and ready / paused / game-over overlays.
@@ -1383,10 +1444,12 @@ internal static class HeadcountTile
         g.Restore(state);
     }
 }
-// (down to a readable minimum) and scroll with the wheel beyond that. Arrows + Enter, or click.
+
+// The games menu: tiles under their sections' headings ("Consoles", "Made for STREAM"), each section starting a new row.
+// Tiles shrink to fit more across (down to a readable minimum); scroll with the wheel. Arrows + Enter, or click.
 internal sealed class GamesMenu : Control
 {
-    private readonly IReadOnlyList<GameInfo> games;
+    private IReadOnlyList<GameInfo> games;
     private int selected, hover = -1, scrollY;
     public event Action<GameInfo>? GameChosen;
     /// <summary>← on the first column: hand over to the section menu (as the library's cards do).</summary>
@@ -1401,12 +1464,20 @@ internal sealed class GamesMenu : Control
         padTimer.Tick += (_, _) => PollPad();
         padTimer.Start();
     }
+    /// <summary>Changes the tiles shown, keeping the chosen one when it is still there.</summary>
+    public void SetGames(IReadOnlyList<GameInfo> list)
+    {
+        string? was = games.Count > 0 ? games[Math.Min(selected, games.Count - 1)].Title : null;
+        games = list; layout = null; hover = -1;
+        selected = Math.Max(0, list.ToList().FindIndex(g => g.Title == was));
+        ScrollTo(scrollY); Invalidate();
+    }
     private readonly System.Windows.Forms.Timer padTimer = new() { Interval = 30 };
     private Pad padHeld = Pad.A | Pad.Start; // swallow a press still held from before
     private float padRepeat;
     private void PollPad()
     {
-        if (!Visible || !Focused || Form.ActiveForm == null) { padHeld = Pad.A | Pad.Start; return; }
+        if (!Visible || !Focused || Form.ActiveForm == null || games.Count == 0) { padHeld = Pad.A | Pad.Start; return; }
         Pad now = GamePads.Read(0) | GamePads.Read(1), pressed = now & ~padHeld, dirs = now & Pad.Directions;
         padHeld = now;
         if ((pressed & (Pad.A | Pad.Start)) != 0) { GameChosen?.Invoke(games[selected]); return; }
@@ -1420,26 +1491,36 @@ internal sealed class GamesMenu : Control
     protected override void Dispose(bool disposing) { if (disposing) padTimer.Dispose(); base.Dispose(disposing); }
     private float K => DeviceDpi / 96f;
     private int Gap => (int)(18 * K);
+    private int HeadingHeight => (int)(46 * K);
     private int TileHeight(int width) => (int)((width - 24 * K) * 0.52f + 148 * K);
-    // The fewest columns whose rows all fit the height; past the narrowest readable tile, the most columns that fit.
-    private (int Columns, int Width, int Height) Grid()
+
+    // Where everything goes, before scrolling: each tile, its row and column, and the headings.
+    private sealed record Placement(Size For, int Columns, Rectangle[] Tiles, int[] Rows, (string Text, int Y)[] Headings, int Height);
+    private Placement? layout;
+    private Placement Arrange()
     {
-        var best = (Columns: 1, Width: Math.Max(1, Width), Height: TileHeight(Math.Max(1, Width)));
-        for (int c = 1; c <= games.Count; c++)
+        if (layout != null && layout.For == Size) return layout;
+        // As many columns as fit at a readable width, up to the most any section needs.
+        int most = games.GroupBy(g => g.Section).Select(s => s.Count()).DefaultIfEmpty(1).Max(), columns = 1;
+        while (columns < most && (Width - Gap * columns) / (columns + 1) >= 230 * K) columns++;
+        int width = Math.Max(1, Math.Min((int)(420 * K), (Width - Gap * (columns - 1)) / columns)), height = TileHeight(width);
+        var tiles = new Rectangle[games.Count]; var rows = new int[games.Count]; var headings = new List<(string, int)>();
+        int y = (int)(8 * K), row = -1, column = 0;
+        for (int i = 0; i < games.Count; i++)
         {
-            int width = Math.Min((int)(420 * K), (Width - Gap * (c - 1)) / c);
-            if (c > 1 && width < 200 * K) break;
-            best = (c, width, TileHeight(width));
-            if ((games.Count + c - 1) / c * (best.Height + Gap) <= Height) break;
+            if (i == 0 || games[i].Section != games[i - 1].Section)
+            {
+                if (i > 0) y += height + Gap + (int)(10 * K);
+                if (games[i].Section.Length > 0) { headings.Add((games[i].Section, y)); y += HeadingHeight; }
+                row++; column = 0;
+            }
+            else if (column == columns) { y += height + Gap; row++; column = 0; }
+            tiles[i] = new Rectangle(column * (width + Gap), y, width, height); rows[i] = row; column++;
         }
-        return best;
+        return layout = new Placement(Size, columns, tiles, rows, headings.ToArray(), games.Count == 0 ? 0 : y + height + Gap);
     }
-    private int ContentHeight { get { var grid = Grid(); return (int)(8 * K) + (games.Count + grid.Columns - 1) / grid.Columns * (grid.Height + Gap); } }
-    private Rectangle Tile(int i)
-    {
-        var (columns, width, height) = Grid();
-        return new Rectangle(i % columns * (width + Gap), (int)(8 * K) + i / columns * (height + Gap) - scrollY, width, height);
-    }
+    private int ContentHeight => Arrange().Height;
+    private Rectangle Tile(int i) { var r = Arrange().Tiles[i]; r.Offset(0, -scrollY); return r; }
     private void ScrollTo(int value) { int v = Math.Clamp(value, 0, Math.Max(0, ContentHeight - Height)); if (v != scrollY) { scrollY = v; Invalidate(); } }
     protected override void OnResize(EventArgs e) { base.OnResize(e); ScrollTo(scrollY); }
     protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); ScrollTo(scrollY - e.Delta * (int)(60 * K) / 120); }
@@ -1447,8 +1528,10 @@ internal sealed class GamesMenu : Control
     {
         base.OnPaint(e);
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var title = new Font("Segoe UI", 15, FontStyle.Bold); using var body = new Font("Segoe UI", 10);
+        using var title = new Font("Segoe UI", 15, FontStyle.Bold); using var body = new Font("Segoe UI", 10); using var heading = new Font("Segoe UI", 13, FontStyle.Bold);
         var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        foreach (var (text, y) in Arrange().Headings)
+            TextRenderer.DrawText(g, text, heading, new Rectangle((int)(4 * K), y - scrollY, Width, HeadingHeight - (int)(8 * K)), Theme.Text, flags | TextFormatFlags.SingleLine | TextFormatFlags.Bottom);
         for (int i = 0; i < games.Count; i++)
         {
             var r = Tile(i); var game = games[i];
@@ -1460,7 +1543,7 @@ internal sealed class GamesMenu : Control
             TextRenderer.DrawText(g, game.Title, title, new Rectangle(r.X + (int)(16 * K), art.Bottom + (int)(10 * K), r.Width - (int)(32 * K), (int)(34 * K)), Color.White, flags | TextFormatFlags.SingleLine);
             TextRenderer.DrawText(g, game.Tagline, body, new Rectangle(r.X + (int)(16 * K), art.Bottom + (int)(44 * K), r.Width - (int)(32 * K), (int)(64 * K)), Theme.Muted, flags | TextFormatFlags.WordBreak);
             int best = GameScores.Best(game.Title);
-            TextRenderer.DrawText(g, best > 0 ? $"Best {best:N0}" : "Not played yet", body, new Rectangle(r.X + (int)(16 * K), r.Bottom - (int)(30 * K), r.Width - (int)(32 * K), (int)(22 * K)), best > 0 ? Theme.Accent : Theme.Muted, flags | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g, game.Note.Length > 0 ? game.Note : best > 0 ? $"Best {best:N0}" : "Not played yet", body, new Rectangle(r.X + (int)(16 * K), r.Bottom - (int)(30 * K), r.Width - (int)(32 * K), (int)(22 * K)), best > 0 ? Theme.Accent : Theme.Muted, flags | TextFormatFlags.SingleLine);
             if (i == hover || (i == selected && Focused)) using (var pen = new Pen(Theme.Accent, 2 * K)) using (var path = Theme.Round(r, 16 * K)) g.DrawPath(pen, path);
         }
     }
@@ -1474,20 +1557,27 @@ internal sealed class GamesMenu : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        if (games.Count == 0) return;
         if (e.KeyCode is Keys.Enter or Keys.Space) { GameChosen?.Invoke(games[selected]); return; }
         MoveSelection(e.KeyCode);
     }
     private void MoveSelection(Keys key)
     {
-        int columns = Grid().Columns;
-        if (key == Keys.Left && selected % columns == 0) { LeftEdgeReached?.Invoke(); return; }
-        if (key == Keys.Right) selected = Math.Min(games.Count - 1, selected + 1);
-        else if (key == Keys.Left) selected = Math.Max(0, selected - 1);
-        else if (key == Keys.Down) selected = Math.Min(games.Count - 1, selected + columns);
-        else if (key == Keys.Up) selected = Math.Max(0, selected - columns);
+        var at = Arrange(); if (games.Count == 0) return;
+        int row = at.Rows[selected], x = at.Tiles[selected].X;
+        // Up and down go to the next row, sections included, at the nearest column.
+        int Near(int r) => Enumerable.Range(0, games.Count).Where(i => at.Rows[i] == r).MinBy(i => Math.Abs(at.Tiles[i].X - x));
+        if (key == Keys.Left && at.Tiles[selected].X == 0) { LeftEdgeReached?.Invoke(); return; }
+        if (key == Keys.Right) { if (selected + 1 < games.Count && at.Rows[selected + 1] == row) selected++; else return; }
+        else if (key == Keys.Left) selected--;
+        else if (key == Keys.Down) { if (row < at.Rows[^1]) selected = Near(row + 1); }
+        else if (key == Keys.Up) { if (row > 0) selected = Near(row - 1); }
         else return;
         var tile = Tile(selected);
-        if (tile.Top < 0) ScrollTo(scrollY + tile.Top - (int)(8 * K));
+        // The first row of a section brings its heading into view too.
+        int first = Enumerable.Range(0, games.Count).First(i => games[i].Section == games[selected].Section);
+        int top = at.Rows[first] == at.Rows[selected] ? tile.Top - HeadingHeight : tile.Top;
+        if (top < 0) ScrollTo(scrollY + top - (int)(8 * K));
         else if (tile.Bottom > Height) ScrollTo(scrollY + tile.Bottom - Height + (int)(8 * K));
         Invalidate();
     }

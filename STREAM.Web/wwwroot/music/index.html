@@ -17,6 +17,20 @@
       <div class="head" id="head"></div>
       <div class="list" id="list"></div>
     </main>
+    <!-- Visuals: radio's own (../js/visualizer.js), over the lists while the player bar stays. -->
+    <section class="visual-view" id="visual-view" aria-label="Visuals" hidden>
+      <canvas id="visual-canvas"></canvas>
+      <div class="visual-top">
+        <div class="chips" id="visual-styles"></div>
+        <button class="btn" id="visual-full">Full screen</button>
+        <button class="btn" id="visual-close">Close</button>
+      </div>
+      <div class="visual-song">
+        <img id="visual-art" alt="" hidden>
+        <div class="title" id="visual-title"></div>
+        <div class="sub" id="visual-sub"></div>
+      </div>
+    </section>
   </div>
   <!-- The web app plays songs in YouTube's embedded player, kept out of sight (only the sound is wanted); the desktop app doesn't use it. -->
   <div class="embed" id="embed-box"><div id="embed"></div></div>
@@ -41,6 +55,7 @@
       </div>
     </div>
     <div class="extras">
+      <button class="icon" id="visuals" title="Visuals (V)" aria-label="Visuals"></button>
       <button class="icon" id="favorite" title="Favorite"></button>
       <button class="icon" id="autoplay" title="Keep playing similar songs when the queue ends"></button>
       <input id="volume" type="range" min="0" max="100" value="80" title="Volume">

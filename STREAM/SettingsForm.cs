@@ -10,7 +10,9 @@ public sealed class SettingsForm : Form
     public AppSettings UpdatedSettings { get; }
     public SettingsForm(AppSettings settings, Action? saveTheme = null)
     {
-        UpdatedSettings = new AppSettings { Playlists = new(settings.Playlists), LastSelectedIndex = settings.LastSelectedIndex, LoadAllPlaylists = settings.LoadAllPlaylists, ThemeName = settings.ThemeName, CustomThemes = settings.CustomThemes, Favorites = new(settings.Favorites, StringComparer.Ordinal), MetadataSource = settings.MetadataSource };
+        UpdatedSettings = new AppSettings { Playlists = new(settings.Playlists), LastSelectedIndex = settings.LastSelectedIndex, LoadAllPlaylists = settings.LoadAllPlaylists, ThemeName = settings.ThemeName, CustomThemes = settings.CustomThemes, Favorites = new(settings.Favorites, StringComparer.Ordinal), MetadataSource = settings.MetadataSource,
+            WindowBounds = settings.WindowBounds, WindowMaximized = settings.WindowMaximized, LiveLanguage = settings.LiveLanguage, RadioVisuals = settings.RadioVisuals, MovieSort = settings.MovieSort,
+            AudioTrack = settings.AudioTrack, SubtitleTrack = settings.SubtitleTrack };
         Text = "Playlists & metadata"; ClientSize = new Size(700, 888); MinimumSize = Size; MaximumSize = Size;
         BackColor = Theme.Background; ForeColor = Theme.Text; Font = new Font("Segoe UI", 11);
         StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;

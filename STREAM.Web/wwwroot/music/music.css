@@ -8,7 +8,18 @@ button, input { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; }
 ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; } ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 
-.app { flex: 1; min-height: 0; display: flex; }
+.app { flex: 1; min-height: 0; display: flex; position: relative; }
+/* Visuals: the canvas fills the space above the player bar (or the screen); the controls fade when the mouse rests. */
+.visual-view { position: absolute; inset: 0; z-index: 10; background: #05060e; color: #fff; overflow: hidden; }
+.visual-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.visual-top { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; gap: 8px; transition: opacity .3s; }
+.visual-top .chips { flex-wrap: wrap; }
+.visual-view.idle { cursor: none; }
+.visual-view.idle .visual-top:not(:focus-within) { opacity: 0; }
+.visual-song { position: absolute; left: 24px; right: 24px; bottom: 22px; pointer-events: none; text-shadow: 0 1px 6px #000; }
+.visual-song img { width: 64px; height: 64px; border-radius: 12px; object-fit: cover; display: block; margin-bottom: 8px; }
+.visual-song .title { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.visual-song .sub { font-size: 13px; color: #b4bbd2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rail { width: 220px; flex: none; padding: 8px 8px 8px 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .rail button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 12px; border-radius: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rail button span { overflow: hidden; text-overflow: ellipsis; }
@@ -16,7 +27,7 @@ button { cursor: pointer; border: 0; background: none; }
 .rail button.on { background: var(--hover); color: var(--text); }
 .rail button.on svg { color: var(--accent); }
 .rail .label { margin: 14px 12px 4px; font-size: 11px; letter-spacing: .08em; color: var(--muted); }
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 8px 4px 0 8px; }
+.main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 8px 4px 0 8px; }
 .search { display: flex; gap: 8px; }
 .search input { flex: 1; min-width: 0; height: 42px; border-radius: 12px; border: 1px solid transparent; background: var(--surface); padding: 0 14px; outline: none; font-size: 15px; user-select: text; }
 .search input:focus { border-color: var(--accent); }

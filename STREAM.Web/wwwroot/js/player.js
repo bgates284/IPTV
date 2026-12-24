@@ -6,12 +6,25 @@ import { proxyUrl } from "./net.js";
 const NATIVE_EXT = /\.(mp4|m4v|mkv|webm|mov|mp3|aac|m4a|ogg|oga|opus|wav|flac)$/i;
 const CONNECT_TIMEOUT = 25000;
 
+// Every track gets a name, and repeated names are numbered so each can be told apart (and remembered).
+function named(tracks) {
+  const used = new Set();
+  return tracks.map((t, i) => {
+    const name = t.name || `Track ${i + 1}`; let unique = name;
+    for (let n = 2; used.has(unique); n++) unique = `${name} (${n})`;
+    used.add(unique);
+    return { ...t, name: unique };
+  });
+}
+
 export class Player {
   // audio: a second element just for radio with visuals on (see visualizer.js); this.video is whichever
   // element the current attempt plays in.
   constructor(video, { onChange, audio = null }) {
     this.video = video; this.main = video; this.audio = audio; this.onChange = onChange; this.server = false; this.visuals = false;
     this.generation = 0; this.engine = null; this.state = "idle"; this.message = "";
+    this.held = false; // the viewer paused: nothing below may start it again until they resume
+    this.oldTextTracks = new WeakSet();
     for (const el of [video, audio].filter(Boolean)) this.listen(el);
   }
   listen(video) {
@@ -35,6 +48,7 @@ export class Player {
   async play(url, { radio = false, startAtMs = 0 } = {}) {
     this.stop();
     const generation = ++this.generation;
+    this.held = false;
     this.url = url; this.pendingSeek = startAtMs > 0 ? startAtMs : null; this.seekDeadline = Date.now() + 40000;
     this.setState("connecting", "");
     let plan = await this.plan(url, radio);
@@ -107,6 +121,8 @@ export class Player {
       this.fail(generation, data.details);
     });
     hls.on(Hls.Events.LEVEL_LOADED, (_, data) => { if (this.engine?.hls === hls) this.engine.live = !!data.details?.live; });
+    hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => this.onChange?.("tracks"));
+    hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => this.onChange?.("tracks"));
     hls.on(Hls.Events.MANIFEST_PARSED, () => this.kick(generation));
     hls.loadSource(src);
     hls.attachMedia(this.video);
@@ -125,6 +141,7 @@ export class Player {
   }
 
   kick(generation) {
+    if (this.held) return;
     const attempt = this.video.play();
     attempt?.catch((error) => {
       if (generation !== this.generation) return;
@@ -135,6 +152,7 @@ export class Player {
 
   connected() {
     clearTimeout(this.connectTimer);
+    if (this.held) { this.video.pause(); return; }
     if (this.state !== "playing") this.setState("playing", "");
   }
 
@@ -142,14 +160,43 @@ export class Player {
   tick() {
     if (this.pendingSeek == null) return null;
     if (this.playing && this.seekable && this.durationMs > this.pendingSeek) { this.video.currentTime = this.pendingSeek / 1000; this.pendingSeek = null; }
-    else if (Date.now() > this.seekDeadline) { this.pendingSeek = null; return "This stream could not seek to its saved position"; }
+    else if (Date.now() > this.seekDeadline && !this.held) { this.pendingSeek = null; return "This stream could not seek to its saved position"; }
     return null;
   }
 
   togglePause() {
     if (this.state === "error" || this.state === "idle") return false;
-    if (this.video.paused || this.video.ended) this.kick(this.generation); else this.video.pause();
+    // While connecting, the element can say it is paused although it is about to play: that press is a pause.
+    if (this.held || this.video.ended || this.video.paused && this.state !== "connecting") { this.held = false; this.kick(this.generation); }
+    else {
+      this.held = true; this.video.pause();
+      if (this.state === "connecting") { clearTimeout(this.connectTimer); this.setState("paused", ""); }
+    }
     return true;
+  }
+
+  // ---- Audio tracks and subtitles: [{ id, name, on }]. HLS streams list theirs through hls.js; for files it is up to
+  // the browser (Safari lists them, Chrome and Edge play the first audio track and don't show built-in subtitles).
+  get audioTracks() {
+    const hls = this.engine?.hls;
+    if (hls) return named(hls.audioTracks.map((t, i) => ({ id: i, name: t.name || t.lang, on: i === hls.audioTrack })));
+    return named([...(this.video.audioTracks ?? [])].map((t, i) => ({ id: i, name: t.label || t.language, on: t.enabled })));
+  }
+  get subtitleTracks() {
+    const hls = this.engine?.hls;
+    if (hls) return named(hls.subtitleTracks.map((t, i) => ({ id: i, name: t.name || t.lang, on: i === hls.subtitleTrack })));
+    return named(this.textTracks().map((t, i) => ({ id: i, name: t.label || t.language, on: t.mode === "showing" })));
+  }
+  textTracks() { return [...(this.video.textTracks ?? [])].filter((t) => (t.kind === "subtitles" || t.kind === "captions") && !this.oldTextTracks.has(t)); }
+  setAudioTrack(id) {
+    const hls = this.engine?.hls;
+    if (hls) hls.audioTrack = id; else [...(this.video.audioTracks ?? [])].forEach((t, i) => { t.enabled = i === id; });
+  }
+  /** id -1 turns subtitles off. */
+  setSubtitleTrack(id) {
+    const hls = this.engine?.hls;
+    if (hls) { hls.subtitleDisplay = id >= 0; hls.subtitleTrack = id; }
+    else this.textTracks().forEach((t, i) => { t.mode = i === id ? "showing" : "disabled"; });
   }
   seekFraction(f) { if (this.seekable) this.video.currentTime = f * this.video.duration; }
 
@@ -162,6 +209,7 @@ export class Player {
   teardown() {
     clearTimeout(this.connectTimer);
     const e = this.engine; this.engine = null;
+    if (e?.hls) for (const t of this.video.textTracks ?? []) this.oldTextTracks.add(t); // hls.js's own can't be removed from the element
     try { e?.hls?.destroy(); } catch { /* ignore */ }
     try { if (e?.mpegts) { e.mpegts.pause(); e.mpegts.unload(); e.mpegts.detachMediaElement(); e.mpegts.destroy(); } } catch { /* ignore */ }
     this.video.pause();

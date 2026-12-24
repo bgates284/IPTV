@@ -7,7 +7,8 @@ namespace STREAM;
 //
 //   Browsing          D-pad / left stick move · Ⓐ open · Ⓑ back (and to the menu) · Ⓧ favorite · Ⓨ search
 //                     L1 / R1 previous / next section · ⋯ full screen · ☰ play / pause what is playing
-//   Watching          ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · ⋯ full screen
+//   In a game         ☰ + L1 / R1 previous / next section · ☰ + ⋯ leave the game
+//   Watching          ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · Ⓨ audio & subtitles · ⋯ full screen
 //   Dialogs           D-pad moves between controls · Ⓐ press · Ⓑ close
 //
 // Games read the controllers themselves, so the bridge stands aside while one is open. Keys are only sent while a
@@ -45,11 +46,13 @@ public sealed partial class MainForm
         var active = ActiveForm;
         if (active == null || IsDisposed) return; // another program is in front
         // A game reads the controllers itself (Ⓑ on its menus comes back here through its own BackRequested);
-        // Start and Select together leave it from anywhere, mid-game included.
+        // Start and Select together leave it from anywhere, mid-game included, and Start with L1 or R1 moves to the
+        // previous or next section (the game pauses, and a console game saves, as it goes out of sight).
         if (active == this && activeGame != null && gameView.Visible)
         {
             const Pad leave = Pad.Start | Pad.Select;
-            if ((now & leave) == leave && (pressed & leave) != 0) ShowGamesMenu();
+            if ((now & leave) == leave && (pressed & leave) != 0 && activeGame is not WebGameHost { PlaysRoms: true }) ShowGamesMenu();
+            else if (now.HasFlag(Pad.Start) && (pressed & (Pad.L1 | Pad.R1)) != 0) StepSection(pressed.HasFlag(Pad.L1) ? -1 : 1);
             return;
         }
 
@@ -60,6 +63,13 @@ public sealed partial class MainForm
         else if ((dirs & padRepeating) != 0 && DateTime.UtcNow >= padRepeatAt) { padRepeatAt = DateTime.UtcNow + PadRepeat; step = dirs & padRepeating; }
         if (step != Pad.None) step = FirstDirection(step);
 
+        if (tracksMenu.Visible)
+        {
+            if (step is Pad.Up or Pad.Down) SendKey(ArrowFor(step));
+            if (pressed.HasFlag(Pad.A)) SendKey(Keys.Enter);
+            else if ((pressed & (Pad.B | Pad.Y)) != 0) SendKey(Keys.Escape);
+            return;
+        }
         if (active != this) { DialogPad(pressed, step); return; }
         if (playback.Visible && !library.Visible) WatchingPad(pressed, step);
         else BrowsingPad(pressed, step);
@@ -77,7 +87,7 @@ public sealed partial class MainForm
         if (pressed.HasFlag(Pad.R1)) { StepSection(1); return; }
         if (pressed.HasFlag(Pad.B)) { PadBack(); return; }
         if (pressed.HasFlag(Pad.Select) && current != null) { ToggleImmersive(); return; }
-        if (pressed.HasFlag(Pad.Start) && current != null) { pause.PerformClick(); return; }
+        if (pressed.HasFlag(Pad.Start) && current != null) { TogglePause(); return; }
         if (onGamesMenu) return;
         if (step != Pad.None) PadMove(step);
         if (pressed.HasFlag(Pad.A)) { if (FocusedControl() == null) FocusContent(); else SendKey(Keys.Enter); }
@@ -172,12 +182,14 @@ public sealed partial class MainForm
 
     // ---- Watching ---------------------------------------------------------------------------------------------
     // ← → skip 10 s, L1 / R1 skip a minute (Live TV: previous / next channel), ↑ ↓ volume, Ⓐ or ☰ play / pause, Ⓑ stop
-    // and go back, Ⓧ favorite, ⋯ full screen. In full screen the controls show for a moment after a skip.
+    // and go back, Ⓧ favorite, Ⓨ audio and subtitles, ⋯ full screen. In full screen the controls show for a moment after a skip.
     private DateTime padControlsUntil;
     private void WatchingPad(Pad pressed, Pad step)
     {
         if (pressed.HasFlag(Pad.B)) { PadBack(); return; }
-        if (pressed.HasFlag(Pad.A) || pressed.HasFlag(Pad.Start)) { pause.PerformClick(); return; }
+        // Not through the button, which can't be pressed while full screen hides it.
+        if (pressed.HasFlag(Pad.A) || pressed.HasFlag(Pad.Start)) { TogglePause(); return; }
+        if (pressed.HasFlag(Pad.Y)) { OpenTracksMenu(); return; }
         if (pressed.HasFlag(Pad.Select) && current != null) { ToggleImmersive(); return; }
         if (pressed.HasFlag(Pad.X) && current != null) { ToggleFavorite(current); return; }
         bool seekable = player.IsSeekable && player.Length > 0;
@@ -243,6 +255,8 @@ public sealed partial class MainForm
     private void PadBack()
     {
         if (activeGame != null && gameView.Visible) { ShowGamesMenu(); return; }
+        if (musicFullScreen) { SetMusicFullScreen(false); return; }
+        if (youTubeFullScreen) { SetYouTubeFullScreen(false); return; }
         if (immersive) { ToggleImmersive(); return; }
         if (fullscreen) { SetFullscreen(); return; }
         if (playback.Visible && !library.Visible) { ShowLibrary(); return; }

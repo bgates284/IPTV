@@ -14,4 +14,6 @@ public class AppSettings
     public string LiveLanguage { get; set; } = ""; // Live TV language filter; empty for all languages
     public string RadioVisuals { get; set; } = "off"; // music visuals while radio plays: off, psychedelic, spectrum, oscilloscope or rings
     public string MovieSort { get; set; } = "newest"; // Movies order: "newest" (last uploaded first) or "az"
+    public string AudioTrack { get; set; } = ""; // audio track last chosen (its name, usually the language); empty leaves it to the stream
+    public string SubtitleTrack { get; set; } = ""; // subtitles last chosen, "off" for none; empty leaves it to the stream
 }
