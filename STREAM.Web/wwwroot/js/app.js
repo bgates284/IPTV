@@ -3,6 +3,7 @@
 import * as catalog from "./catalog.js";
 import { CardGrid, DEFAULT_EMPTY, Picker } from "./grid.js";
 import { Player } from "./player.js";
+import { PipPanel, moveVideo } from "./pip.js";
 import { STYLES, STYLE_NAMES, Visualizer } from "./visualizer.js";
 import { Details } from "./details.js";
 import { GAMES, GameRunner, best, drawPreview, loadGames, submit } from "./games.js";
@@ -53,7 +54,16 @@ const grid = new CardGrid($("grid"), {
 const categories = new Picker($("categories"), { onChange: () => applyFilters() });
 const languages = new Picker($("languages"), { onChange: () => { settings.liveLanguage = languages.selected === ALL_LANGUAGES ? "" : languages.selected; persist(); applyFilters(); } });
 languages.setChoices([], ALL_LANGUAGES);
-const player = new Player($("video"), { audio: $("radio-audio"), onChange: (event) => { updatePlaybackUI(); if (event === "ended") playbackEnded(); } });
+function createPlayer(video) {
+  const p = new Player(video, { audio: $("radio-audio"), onChange: (event) => {
+    if (p === player) { updatePlaybackUI(); if (event === "ended") playbackEnded(); return; }
+    const pip = pips.find((x) => x.player === p); if (!pip) return;
+    pip.show(); if (event === "ended") pipEnded(pip);
+  } });
+  return p;
+}
+const pips = []; // popped out, the newest last (see "Picture in picture")
+let player = createPlayer($("video")); // with #video, changes hands when something is popped out
 const visuals = new Visualizer($("visuals"), $("radio-audio"));
 const details = new Details($("details"), {
   history, settings: () => settings,
@@ -401,20 +411,29 @@ function toggleFavorite(c) {
 // Music (a page of its own, in #music-frame) gives way when a channel, film, station or video starts.
 function pauseMusic() { $("music-frame").contentWindow?.postMessage({ type: "stream-pause" }, location.origin); }
 function startPlayback(item, resumeMs) {
+  // Already in a small window: that one comes back, rather than a second connection to the same stream.
+  const open = pips.find((p) => p.item.url === item.url); if (open) { bringBack(open); return; }
   captureProgress(); pauseMusic();
+  if (!current) quietPips();
   stopYouTube();
   endedRecorded = false; nextHistorySave = Date.now() + 10000;
-  current = item;
-  $("now-playing").textContent = item.name;
-  const isRadio = item.kind === "Radio";
-  $("radio-art").hidden = !isRadio; $("video").hidden = isRadio;
-  if (isRadio) { showRadioArt(item); dirs.countClick(item.stationId); }
-  showPlayback();
+  const isRadio = item.kind === "Radio"; if (isRadio) dirs.countClick(item.stationId);
+  showPlaying(item);
   player.server = server;
   player.setVolume(settings.volume / 100);
   // Visuals need the sound routed through Web Audio, which a browser only starts on a click: this is one.
   player.visuals = isRadio && settings.visuals !== "off"; if (player.visuals) visuals.ensureAudio();
   player.play(item.url, { radio: isRadio, startAtMs: resumeMs });
+  updatePlaybackUI();
+}
+/** The player page for something that starts, or comes back from a small window. */
+function showPlaying(item) {
+  current = item;
+  $("now-playing").textContent = item.name;
+  const isRadio = item.kind === "Radio";
+  $("radio-art").hidden = !isRadio; $("video").hidden = isRadio;
+  if (isRadio) showRadioArt(item);
+  showPlayback();
   tracksSeen = ""; closeTracks();
   // The poster is fetched now, so it is there the moment the picture is paused.
   if (item.kind === "Movies" || item.kind === "Series") for (const url of postersFor(item)) { const img = new Image(); img.referrerPolicy = "no-referrer"; img.src = imageUrl(url, server); }
@@ -464,7 +483,7 @@ function syncVisuals() {
 let wakeLock = null, wakeWanted = false, wakePending = false;
 async function syncWakeLock() {
   const el = player.video;
-  wakeWanted = !!current && (current.kind === "YouTube" || (!!el && !el.paused && !el.ended));
+  wakeWanted = !!current && (current.kind === "YouTube" || (!!el && !el.paused && !el.ended)) || pips.some((p) => p.player.playing);
   if (!("wakeLock" in navigator)) return;
   if (wakeWanted && !wakeLock && !wakePending && document.visibilityState === "visible") {
     wakePending = true;
@@ -481,6 +500,7 @@ function updatePlaybackUI() {
   syncPauseCard();
   syncTracks();
   const pause = $("pause"), seek = $("seek"), timing = $("timing"), message = $("stage-message");
+  $("skip-back").disabled = $("skip-forward").disabled = !current || current.kind === "YouTube" || !player.seekable;
   if (!current) { pause.textContent = "▶  Play"; seek.disabled = true; seek.value = 0; timing.textContent = "00:00 / LIVE"; message.hidden = true; return; }
   if (current.kind === "YouTube") { pause.disabled = seek.disabled = true; timing.textContent = "YouTube"; message.hidden = true; return; }
   pause.disabled = false;
@@ -489,7 +509,7 @@ function updatePlaybackUI() {
   if (!seek.matches(":active") && player.seekable) seek.value = Math.round(player.video.currentTime / player.video.duration * 1000) || 0;
   timing.textContent = player.state === "error" ? "Playback failed" : !player.live ? `${catalog.formatTime(player.timeMs, true)} / ${catalog.formatTime(player.durationMs, true)}`
     : player.state === "connecting" || player.video.readyState < 2 && player.state !== "paused" ? "Connecting…" : "● LIVE";
-  const text = player.state === "error" ? player.message : player.state === "connecting" ? "Connecting…" : player.state === "paused" && player.message ? player.message : "";
+  const text = player.state === "error" ? player.message + (pips.length ? " Your provider may not allow this many streams at once; close a popped-out one and try again." : "") : player.state === "connecting" ? "Connecting…" : player.state === "paused" && player.message ? player.message : "";
   message.textContent = text; message.hidden = !text;
   $("radio-art").classList.toggle("paused", !player.playing);
 }
@@ -551,6 +571,79 @@ function postersFor(item) {
   posters.push(item.artworkUrl);
   return [...new Set(posters.filter(Boolean))];
 }
+
+// ---- Picture in picture ---------------------------------------------------------------------------------
+// What is playing moves into a small floating panel (see pip.js) and the app is free for something else: another
+// channel, a film, radio, Music or a game. Up to four at once, each with its own sound.
+const MOST_PIPS = 4;
+function popOut(at = null) {
+  if (!current) return;
+  if (current.kind === "YouTube") { toast("YouTube videos can't be popped out."); return; }
+  if (!at && pips.length >= MOST_PIPS) { toast(`${MOST_PIPS} are popped out already. Close one first.`); return; }
+  captureProgress();
+  const p = player, item = current, moved = $("video"), radio = item.kind === "Radio";
+  const fresh = document.createElement("video"); fresh.playsInline = true; moved.after(fresh); moved.removeAttribute("id"); fresh.id = "video";
+  // The visuals' sound element stays with the player page, so a station using it starts again in a plain one.
+  const again = p.analysed; if (again) p.stop();
+  p.audio = null; p.video = moved; p.visuals = false;
+  player = createPlayer(fresh); player.server = server; player.setVolume(settings.volume / 100);
+  const pip = new PipPanel(item, p, settings.volume, { onBack: bringBack, onClose: closePip, art: radio ? stationArt(item) : null });
+  pip.recorded = endedRecorded; if (at) pip.putAt(at); else pip.putBeside(pips);
+  pips.push(pip);
+  if (again) p.play(item.url, { radio: true });
+  if (!at) { showLibrary(); toast("Popped out. Choose something else to play, or a game."); }
+}
+function stationArt(station) {
+  const art = document.createElement("div"); art.className = "pip-art"; art.textContent = catalog.initials(station.name);
+  if (station.artworkUrl) { const img = new Image(); img.referrerPolicy = "no-referrer"; img.alt = ""; img.onload = () => art.replaceChildren(img); img.src = imageUrl(station.artworkUrl, server); }
+  return art;
+}
+/** Back into the player page. Whatever plays there takes the small window's place. */
+function bringBack(pip) {
+  const at = pips.indexOf(pip); if (at < 0) return;
+  pips.splice(at, 1);
+  if (document.fullscreenElement && document.fullscreenElement !== $("playback")) document.exitFullscreen().catch(() => {});
+  if (current?.kind === "YouTube") { stopYouTube(); current = null; }
+  else if (current) { popOut(pip.bounds); pips.at(-1).muted = true; }
+  current = null;
+  // With visuals on, a station has to play through the element they listen to.
+  if (pip.item.kind === "Radio" && settings.visuals !== "off") { pip.player.stop(); pip.remove(); startPlayback(pip.item, 0); return; }
+  const idle = $("video"), video = pip.player.main;
+  player.stop(); idle.removeAttribute("id"); moveVideo(video, $("stage"), idle); idle.remove(); video.id = "video"; video.muted = false;
+  pip.remove();
+  player = pip.player; player.audio = $("radio-audio"); player.setVolume(settings.volume / 100);
+  endedRecorded = pip.recorded; nextHistorySave = Date.now() + 10000;
+  showPlaying(pip.item);
+}
+function closePip(pip) {
+  const at = pips.indexOf(pip); if (at < 0) return;
+  pips.splice(at, 1); pip.recorded = saveProgress(pip.item, pip.player, pip.recorded);
+  pip.player.stop(); pip.remove(); details.refreshProgress(); syncWakeLock();
+}
+// An episode goes on to the next one in the same small window; a film, or the last episode, closes it.
+function pipEnded(pip) {
+  pip.recorded = saveProgress(pip.item, pip.player, pip.recorded);
+  if (pip.item.kind !== "Movies" && pip.item.kind !== "Series") return;
+  const { next } = nextEpisode(pip.item);
+  if (!next) { closePip(pip); return; }
+  pip.setItem(next); pip.player.play(next.url);
+}
+// Two soundtracks at once is noise, so the small windows go quiet when something starts on the player page. Their
+// speaker buttons turn any of them back on, together if wanted. A game leaves them as they are.
+function quietPips() {
+  if (pips.every((p) => p.muted)) return;
+  for (const p of pips) p.muted = true;
+  toast("Popped-out sound muted; click a speaker to hear it too.");
+}
+function tickPips() {
+  for (const pip of [...pips]) {
+    pip.player.tick(); pip.show();
+    if (Date.now() >= pip.nextSave) { pip.recorded = saveProgress(pip.item, pip.player, pip.recorded); pip.nextSave = Date.now() + 10000; }
+  }
+}
+$("popout-button").addEventListener("click", () => popOut());
+document.addEventListener("fullscreenchange", () => { for (const p of pips) p.raise(); });
+addEventListener("resize", () => { for (const p of pips) p.place(p.bounds.x, p.bounds.y); });
 
 // ---- Audio tracks and subtitles ------------------------------------------------------------------------
 // The choice is remembered, so the next episode or film starts the same way when it has a matching track.
@@ -638,10 +731,8 @@ function playbackEnded() {
     return;
   }
   if (finished.kind !== "Series" || finished.episodes) return;
-  const show = seriesCardFor(finished);
-  const i = show ? show.episodes.findIndex((e) => e.url === finished.url) : -1;
-  if (show && i >= 0 && i + 1 < show.episodes.length) {
-    const next = show.episodes[i + 1];
+  const { show, next } = nextEpisode(finished);
+  if (next) {
     startPlayback(next, 0);
     toast(next.seasonNumber != null && next.episodeNumber != null ? `▶  Up next: S${next.seasonNumber} E${next.episodeNumber}` : `▶  Up next: ${next.name}`);
     return;
@@ -652,18 +743,30 @@ function playbackEnded() {
   else { detailsHistory.length = 0; currentDetails = null; openDetails({ card: show }); }
 }
 
-function captureProgress() {
-  if (!current || !catalog.tracksHistory(current) || player.pendingSeek != null) return;
-  const ended = player.ended;
-  if (ended && endedRecorded) return;
-  const time = player.timeMs;
-  if (!ended && (time <= 0 || player.state === "connecting" || player.state === "error" || player.state === "idle")) return;
-  if (!history.save(current, time, player.durationMs, ended)) setStatus("Unable to save watch history");
-  else endedRecorded = ended;
+function nextEpisode(episode) {
+  if (episode.kind !== "Series" || episode.episodes) return {};
+  const show = seriesCardFor(episode), i = show ? show.episodes.findIndex((e) => e.url === episode.url) : -1;
+  return { show, next: i >= 0 ? show.episodes[i + 1] : undefined };
+}
+
+function captureProgress() { if (current) endedRecorded = saveProgress(current, player, endedRecorded); }
+/** Returns whether the end has been recorded (it is saved once). */
+function saveProgress(item, p, recorded) {
+  if (!catalog.tracksHistory(item) || p.pendingSeek != null) return recorded;
+  const ended = p.ended;
+  if (ended && recorded) return recorded;
+  const time = p.timeMs;
+  if (!ended && (time <= 0 || p.state === "connecting" || p.state === "error" || p.state === "idle")) return recorded;
+  if (!history.save(item, time, p.durationMs, ended)) { setStatus("Unable to save watch history"); return recorded; }
+  return ended;
 }
 
 $("pause").addEventListener("click", () => { if (current && !player.togglePause()) startPlayback(current, 0); });
 $("seek").addEventListener("input", (e) => player.seekFraction(e.target.value / 1000));
+for (const [id, by] of [["skip-back", -10], ["skip-forward", 10]]) {
+  $(id).addEventListener("mousedown", (e) => e.preventDefault()); // keeps the focus where it was, so Space still pauses
+  $(id).addEventListener("click", () => { player.skip(by); updatePlaybackUI(); });
+}
 $("volume").value = settings.volume;
 $("volume").addEventListener("input", (e) => { settings.volume = Number(e.target.value); player.setVolume(settings.volume / 100); });
 // Visuals for radio: each click moves to the next style. Turning them on or off restarts the station, because
@@ -706,7 +809,8 @@ $("stage").addEventListener("pointermove", () => {
 // One clock: the time, pending resume seeks, and progress saved every ten seconds.
 setInterval(() => {
   $("clock").textContent = new Date().toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).replace(",", "").replace(/,\s*/, "   ");
-  if (!current || current.kind === "YouTube") return;
+  tickPips();
+  if (!current || current.kind === "YouTube") { if (pips.length || wakeLock) syncWakeLock(); return; }
   const problem = player.tick(); if (problem) setStatus(problem);
   if (Date.now() >= nextHistorySave || (player.ended && !endedRecorded)) { captureProgress(); nextHistorySave = Date.now() + 10000; }
   updatePlaybackUI();
@@ -714,7 +818,7 @@ setInterval(() => {
 // After an import the page reloads; saving the old in-memory settings then would overwrite what was imported.
 let reloading = false;
 function reloadAfterImport() { reloading = true; location.reload(); }
-addEventListener("pagehide", () => { if (reloading) return; captureProgress(); persist(); });
+addEventListener("pagehide", () => { if (reloading) return; captureProgress(); for (const p of pips) saveProgress(p.item, p.player, p.recorded); persist(); });
 document.addEventListener("visibilitychange", () => { if (document.hidden) captureProgress(); });
 
 // ---- Playlists ------------------------------------------------------------------------------------------
@@ -782,7 +886,7 @@ function youTubeId(text) {
 }
 const recentVideos = () => load("youtube-recent", []);
 async function playYouTube(id, title) {
-  captureProgress(); player.stop(); pauseMusic();
+  captureProgress(); player.stop(); pauseMusic(); if (!current) quietPips();
   current = catalog.newItem({ kind: "YouTube", name: title || "YouTube video", url: "https://www.youtube.com/watch?v=" + id });
   const frame = $("youtube-frame");
   frame.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`;
@@ -976,6 +1080,10 @@ function stepSection(by) {
     return;
   }
   const playing = !$("playback").hidden;
+  // L2 pops out what is playing, or turns the newest small window's sound on or off; R2 brings it back.
+  if (pressed("l2") && playing && current) { popOut(); focusContent(); return; }
+  if (pressed("l2") && pips.length) { pips.at(-1).muted = !pips.at(-1).muted; return; }
+  if (pressed("r2") && pips.length) { bringBack(pips.at(-1)); return; }
   if (playing) {
     if (!$("tracks-menu").hidden) {
       if (step === "ArrowUp" || step === "ArrowDown") sendKey(step);
@@ -988,9 +1096,7 @@ function stepSection(by) {
     if (pressed("a") || pressed("start")) { player.togglePause(); return; }
     if (pressed("select")) { setExpanded(!document.body.classList.contains("expanded")); return; }
     if (pressed("x")) { $("player-favorite").click(); return; }
-    if ((step === "ArrowLeft" || step === "ArrowRight") && player.seekable) {
-      const v = player.video; v.currentTime = Math.max(0, Math.min(v.duration - 1, v.currentTime + (step === "ArrowRight" ? 10 : -10)));
-    }
+    if ((step === "ArrowLeft" || step === "ArrowRight")) player.skip(step === "ArrowRight" ? 10 : -10);
     if (step === "ArrowUp" || step === "ArrowDown") {
       settings.volume = Math.max(0, Math.min(100, settings.volume + (step === "ArrowUp" ? 5 : -5)));
       $("volume").value = settings.volume; player.setVolume(settings.volume / 100); persist();
@@ -1109,6 +1215,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "s" || e.key === "S") { toggleSubtitles(); return; }
     if (e.key === "a" || e.key === "A") { nextAudio(); return; }
   }
+  if (playing && !typing && current && (e.key === "p" || e.key === "P") && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) { popOut(); return; }
   if (e.key !== "Escape" || typing && e.target !== search) return;
   if ((games.game || pageGame) && !$("game-view").hidden) { showGamesMenu(); return; }
   if (playing) { if (document.body.classList.contains("expanded")) setExpanded(false); return; }

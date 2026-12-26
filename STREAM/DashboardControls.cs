@@ -365,6 +365,34 @@ internal sealed class WindowControlButton : ModernButton
     }
 }
 
+/// <summary>The round arrow with a 10 in it, at either end of the timeline: ten seconds back or forward.</summary>
+internal sealed class SkipButton : ModernButton
+{
+    private readonly bool forward;
+    public SkipButton(bool forward)
+    {
+        this.forward = forward;
+        AccessibleName = forward ? "Forward 10 seconds" : "Back 10 seconds";
+        Font = new Font("Segoe UI", 6.5f, FontStyle.Bold); Size = new Size(38, 38); Margin = Padding.Empty;
+    }
+    protected override void PaintContent(PaintEventArgs e)
+    {
+        var g = e.Graphics; var state = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        float k = DeviceDpi / 96f, r = 9.5f * k, side = forward ? 1 : -1;
+        var color = Enabled ? ForeColor : Color.FromArgb(110, Theme.Muted);
+        g.TranslateTransform(Width / 2f, Height / 2f + 1.5f * k);
+        using (var pen = new Pen(color, 1.8f * k)) g.DrawArc(pen, -r, -r, 2 * r, 2 * r, -90, -side * 280); // open beside the arrowhead
+        using (var brush = new SolidBrush(color))
+        {
+            g.FillPolygon(brush, new PointF[] { new(0, -r - 4.5f * k), new(0, -r + 4.5f * k), new(side * 5.5f * k, -r) });
+            using var format = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("10", Font, brush, new PointF(0, 0.5f * k), format);
+        }
+        g.Restore(state);
+    }
+}
+
 // Virtual cards with lazy artwork: only visible items request thumbnails.
 /// <summary>
 /// A control that moves its own selection with the arrow keys (a grid, list or strip). The controller sends it the

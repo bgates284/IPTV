@@ -198,6 +198,7 @@ export class Player {
     if (hls) { hls.subtitleDisplay = id >= 0; hls.subtitleTrack = id; }
     else this.textTracks().forEach((t, i) => { t.mode = i === id ? "showing" : "disabled"; });
   }
+  skip(seconds) { if (this.seekable) this.video.currentTime = Math.max(0, Math.min(this.video.duration - 1, this.video.currentTime + seconds)); }
   seekFraction(f) { if (this.seekable) this.video.currentTime = f * this.video.duration; }
 
   /** True while the sound plays through the element the visualizer listens to. */

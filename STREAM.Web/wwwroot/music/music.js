@@ -269,7 +269,7 @@ function renderBar() {
 }
 function renderTime() {
   quietVisuals();
-  const seek = $("seek"); seek.disabled = !now || finished || !(state.duration > 0);
+  const seek = $("seek"); seek.disabled = $("skip-back").disabled = $("skip-forward").disabled = !now || finished || !(state.duration > 0);
   if (!seeking) { seek.value = state.duration > 0 ? Math.round(state.time / state.duration * 1000) : 0; $("time").textContent = clock(state.time); }
   $("length").textContent = state.duration > 0 ? clock(state.duration) : now ? now.duration || "0:00" : "0:00";
 }
@@ -402,7 +402,17 @@ $("repeat").addEventListener("click", () => { lib.repeat = { off: "all", all: "o
 $("autoplay").addEventListener("click", () => { lib.autoplay = !lib.autoplay; save(); renderBar(); toast(lib.autoplay ? "Similar songs will keep playing when the queue ends" : "Playback stops when the queue ends"); });
 $("volume").addEventListener("input", () => { lib.volume = Number($("volume").value); send({ type: "volume", v: lib.volume }); save(); });
 $("seek").addEventListener("input", () => { seeking = true; $("time").textContent = clock($("seek").value / 1000 * state.duration); });
-$("seek").addEventListener("change", () => { seeking = false; if (state.duration > 0) { state.time = $("seek").value / 1000 * state.duration; send({ type: "seek", t: state.time }); } });
+$("seek").addEventListener("change", () => { seeking = false; skipped = null; if (state.duration > 0) { state.time = $("seek").value / 1000 * state.duration; send({ type: "seek", t: state.time }); } });
+// The player reports its new time a moment later, so quick presses add up from where the last one aimed.
+let skipped = null;
+function skip(by) {
+  if (!now || finished || !(state.duration > 0)) return;
+  const from = skipped && skipped.song === now && Date.now() - skipped.at < 1000 ? skipped.t : state.time;
+  const t = Math.max(0, Math.min(state.duration - 1, from + by));
+  skipped = { song: now, t, at: Date.now() }; state.time = t; send({ type: "seek", t }); renderTime();
+}
+$("skip-back").addEventListener("click", () => skip(-10));
+$("skip-forward").addEventListener("click", () => skip(10));
 document.addEventListener("click", (e) => { if (!$("menu").hidden && !$("menu").contains(e.target)) closeMenu(); }, true);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if (!$("menu").hidden) closeMenu(); else if (fullScreen) setFullScreen(false); else if (visualsOn) showVisuals(false); }

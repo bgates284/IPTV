@@ -72,6 +72,7 @@ public sealed partial class MainForm
             else if ((pressed & (Pad.B | Pad.Y)) != 0) SendKey(Keys.Escape);
             return;
         }
+        if (PipPad(playback.Visible && !library.Visible, active == this)) return;
         if (active != this) { DialogPad(pressed, step); return; }
         if (playback.Visible && !library.Visible) WatchingPad(pressed, step);
         else BrowsingPad(pressed, step);
@@ -211,6 +212,7 @@ public sealed partial class MainForm
     // ---- Watching ---------------------------------------------------------------------------------------------
     // ← → skip 10 s, L1 / R1 skip a minute (Live TV: previous / next channel), ↑ ↓ volume, Ⓐ or ☰ play / pause, Ⓑ stop
     // and go back, Ⓧ favorite, Ⓨ audio and subtitles, ⋯ full screen. In full screen the controls show for a moment after a skip.
+    // L2 pops it out and R2 brings the newest small window back (PipPad in MainForm.Pip.cs).
     private DateTime padControlsUntil;
     private void WatchingPad(Pad pressed, Pad step)
     {
@@ -236,9 +238,15 @@ public sealed partial class MainForm
             ShowControlsBriefly();
         }
     }
+    private void SkipTen(int by) { if (current != null && player.IsSeekable && player.Length > 0) SkipBy(by * 10_000); }
+    // VLC reports the new time a moment after it is asked to move, so quick presses add up from where the last one aimed.
+    private (ChannelItem Item, long Time, DateTime At)? skipTarget;
     private void SkipBy(long ms)
     {
-        player.Time = Math.Clamp(player.Time + ms, 0, Math.Max(0, player.Length - 1000));
+        long from = skipTarget is { } last && last.Item == current && DateTime.UtcNow - last.At < TimeSpan.FromMilliseconds(700) ? last.Time : player.Time;
+        long to = Math.Clamp(from + ms, 0, Math.Max(0, player.Length - 1000));
+        if (current != null) skipTarget = (current, to, DateTime.UtcNow);
+        player.Time = to;
         ShowControlsBriefly();
         UpdatePlayback(); // the time and the bar (and the pause card's) follow straight away
     }
