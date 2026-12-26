@@ -25,8 +25,8 @@ public sealed partial class MainForm
     {
         if (resourcesDisposed || IsDisposed || current == null || current.Kind == "Radio") return;
         if (player.State is not (VLCState.Playing or VLCState.Paused)) return;
-        audioTracks = TrackChoice.Name(player.AudioTrackDescription.Select(t => (t.Id, (string?)t.Name)));
-        subtitleTracks = TrackChoice.Name(player.SpuDescription.Select(t => (t.Id, (string?)t.Name)));
+        audioTracks = TracksOf(player.AudioTrackDescription);
+        subtitleTracks = TracksOf(player.SpuDescription);
         string signature = string.Join("|", audioTracks) + "#" + string.Join("|", subtitleTracks);
         if (signature != trackSignature) { trackSignature = signature; trackAttempts = 0; }
         bool offer = audioTracks.Count > 1 || subtitleTracks.Count > 0;
@@ -35,12 +35,17 @@ public sealed partial class MainForm
             // Together, or the bar wraps to a second row for a moment and keeps its height.
             playerControls.SuspendLayout(); tracksButton.Visible = offer; FitSeekBar(); playerControls.ResumeLayout(true);
         }
-        if (trackAttempts >= 5) return; // a track VLC won't switch to is not asked for forever
+        ApplyTracks(player, audioTracks, subtitleTracks, ref trackAttempts);
+    }
+    private static List<TrackInfo> TracksOf(LibVLCSharp.Shared.Structures.TrackDescription[] tracks) => TrackChoice.Name(tracks.Select(t => (t.Id, (string?)t.Name)));
+    private void ApplyTracks(MediaPlayer player, List<TrackInfo> audioTracks, List<TrackInfo> subtitleTracks, ref int attempts)
+    {
+        if (attempts >= 5) return; // a track VLC won't switch to is not asked for forever
         bool asked = false;
         if (TrackChoice.Find(audioTracks, settings.AudioTrack) is int audio && player.AudioTrack != audio) { player.SetAudioTrack(audio); asked = true; }
         int? subtitles = settings.SubtitleTrack == TrackChoice.Off ? (subtitleTracks.Count > 0 ? -1 : null) : TrackChoice.Find(subtitleTracks, settings.SubtitleTrack);
         if (subtitles is int spu && player.Spu != spu) { player.SetSpu(spu); asked = true; }
-        if (asked) trackAttempts++;
+        if (asked) attempts++;
     }
 
     private void ChooseAudio(TrackInfo track)

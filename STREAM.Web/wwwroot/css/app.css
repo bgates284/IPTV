@@ -167,7 +167,10 @@ h1 { font-size: 28px; font-weight: 400; margin: 0; white-space: nowrap; }
 #tracks-menu button { display: block; width: 100%; padding: 9px 12px; border: 0; border-radius: 9px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tracks-menu button:hover, #tracks-menu button:focus { background: var(--hover); outline: none; }
 #tracks-menu button[aria-checked=true] { color: var(--accent); }
-#seek { flex: 1; min-width: 120px; }
+#seek-group { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 200px; }
+#seek { flex: 1; min-width: 0; }
+.btn.skip { width: 38px; padding: 0; flex: none; }
+.btn.skip svg { width: 26px; height: 26px; }
 #timing { min-width: 125px; font-size: 13px; }
 .vol-label { font-size: 12px; }
 #volume { width: 95px; }
@@ -215,6 +218,21 @@ body.expanded #chrome, body.expanded #sidebar { display: none; }
 #playback:fullscreen #stage { border-radius: 0; }
 #playback:fullscreen #player-controls { position: absolute; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(1100px, calc(100% - 48px)); z-index: 5; padding: 8px 12px; background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: blur(12px); box-shadow: 0 16px 40px rgba(0,0,0,.5); }
 #playback:fullscreen:not(.paused) #player-controls { display: none; }
+
+/* Picture in picture (js/pip.js). */
+.pip { position: fixed; inset: auto; margin: 0; z-index: 60; width: min(360px, 62vw); height: min(236px, 46vw); padding: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); color: var(--text); box-shadow: 0 16px 40px rgba(0,0,0,.55); display: flex; flex-direction: column; user-select: none; }
+.pip-picture { flex: 1; min-height: 0; background: #000; cursor: move; touch-action: none; display: flex; align-items: center; justify-content: center; }
+.pip-picture video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pip-picture video[hidden] { display: none; }
+.pip-art { font-size: 40px; font-weight: 700; color: var(--muted); }
+.pip-art img { max-width: 60%; max-height: 110px; object-fit: contain; display: block; margin: auto; }
+.pip-bar { flex: none; height: 36px; display: flex; align-items: center; gap: 2px; padding: 0 14px 0 10px; }
+.pip-bar span { flex: 1; min-width: 0; font-size: 12.5px; line-height: 36px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: move; touch-action: none; }
+.pip-bar button { width: 30px; height: 30px; flex: none; border: 0; border-radius: 8px; background: none; color: var(--text); cursor: pointer; display: grid; place-items: center; }
+.pip-bar button:hover { background: var(--hover); }
+.pip-bar button.on { color: var(--accent); }
+.pip-bar svg { width: 17px; height: 17px; fill: currentColor; }
+.pip-grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 55%, var(--muted) 55% 63%, transparent 63% 75%, var(--muted) 75% 83%, transparent 83%); }
 
 /* YouTube. */
 .section-header { padding: 4px 4px 14px 12px; display: flex; align-items: center; min-height: 52px; }
@@ -380,7 +398,7 @@ body.compact-player #playback { padding: 4px; }
   #player-body { margin: 4px 0 6px; }
   #stage { border-radius: 8px; }
   #player-controls { gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); }
-  #seek { order: -1; flex: 1 1 100%; }
+  #seek-group { order: -1; flex: 1 1 100%; }
   #timing { min-width: 0; flex: 1; }
   #radio-art .radio-name { font-size: 20px; }
 

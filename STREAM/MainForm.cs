@@ -7,8 +7,8 @@ namespace STREAM;
 public sealed partial class MainForm : Form
 {
     private readonly LibVLC vlc;
-    private readonly MediaPlayer player;
-    private readonly VideoView video = new() { Dock = DockStyle.Fill, BackColor = Color.Black };
+    private MediaPlayer player; // with video, changes hands when something is popped out (MainForm.Pip.cs)
+    private VideoView video = new() { Dock = DockStyle.Fill, BackColor = Color.Black };
     private readonly BufferedPanel sidebar = new() { Dock = DockStyle.Left, Width = 176, BackColor = Theme.Surface };
     private readonly BufferedPanel chrome = new() { Dock = DockStyle.Top, Height = 42 };
     private readonly BufferedPanel searchBox = new() { BackColor = Theme.Surface, Size = new Size(300, 40), Padding = new Padding(14, 9, 14, 6) };
@@ -41,7 +41,10 @@ public sealed partial class MainForm : Form
     private readonly Label clock = Label("", 10, Theme.Muted);
     private readonly Label now = Label("Choose something to watch", 15, Theme.Text);
     private readonly Label timing = Label("00:00 / LIVE", 9, Theme.Muted);
-    private readonly TrackBar seek = new() { Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None, Width = 230, Height = 34, Enabled = false };
+    private readonly TrackBar seek = new() { Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None, AutoSize = false, Dock = DockStyle.Fill, Enabled = false };
+    // The timeline with ten seconds back and forward at its ends; one control, so they never wrap apart.
+    private readonly Panel seekGroup = new() { Size = new Size(306, 38), Margin = new Padding(3, 3, 3, 3) };
+    private readonly SkipButton skipBack = new(false) { Dock = DockStyle.Left, Enabled = false }, skipForward = new(true) { Dock = DockStyle.Right, Enabled = false };
     private readonly ModernButton pause = new() { Text = "Play / Pause", Width = 110 };
     private readonly ModernButton favorite = new() { Text = "☆ Favorite", Width = 120 };
     private readonly BufferedPanel guide = new() { Dock = DockStyle.Right, Width = 260, Visible = false, BackColor = Theme.Surface, Padding = new Padding(16) };
@@ -173,7 +176,7 @@ public sealed partial class MainForm : Form
     private IEnumerable<ModernButton> HeaderToggles => ShelvesVisible ? (MovieSortShown ? shelfButtons.Values.Append(movieSort) : shelfButtons.Values) : view == "Favorites" ? favoriteKindButtons.Values : view == "Live TV" && inNews && newsBack != null ? new[] { newsBack } : Enumerable.Empty<ModernButton>();
     // Fullscreen playback hides the pointer after a short pause; any movement brings it back.
     private readonly System.Windows.Forms.Timer cursorTimer = new() { Interval = 200 };
-    private readonly TrackBar volumeSlider = new() { Minimum = 0, Maximum = 100, Value = 80, TickStyle = TickStyle.None, Width = 95, Height = 34, AccessibleName = "Volume" };
+    private readonly TrackBar volumeSlider = new() { Minimum = 0, Maximum = 100, Value = 80, TickStyle = TickStyle.None, AutoSize = false, Width = 95, Height = 31, Margin = new Padding(3, 10, 3, 3), AccessibleName = "Volume" };
     private Point lastCursor; private DateTime lastCursorMove = DateTime.Now; private bool cursorHidden;
     private static readonly string[] NavNames = { "Live TV", "Movies", "Series", "Radio", "Music", "Kids", "Favorites", "YouTube", "Games", "Settings" };
     private static readonly string[] NavIcons = { "◉", "▶", "▤", "♫", "♪", "☺", "★", "▷", "◆", "⚙" };
@@ -207,28 +210,25 @@ public sealed partial class MainForm : Form
         Theme.Apply(ThemesForm.Saved(settings), this);
         ResumeLayout(false); PerformLayout();
         layoutScaled = true; UpdateShelfHeader(); ApplyResponsiveLayout();
-        Core.Initialize(); vlc = new LibVLC(); player = new MediaPlayer(vlc); video.MediaPlayer = player;
+        Core.Initialize(); 
+        // DirectSound gives every player a volume of its own; VLC's usual output has one for the whole app.
+        vlc = new LibVLC("--aout=directsound"); player = CreatePlayer(); video.MediaPlayer = player;
         metadataClient.UseOmdb(omdbClient);
         seriesBrowser.Configure(metadataClient, watchHistory, bannerImages); movieBrowser.Configure(omdbClient, watchHistory, metadataClient, bannerImages);
         // Window placement is applied after DPI scaling (done above) so saved pixel bounds are not rescaled.
         Load += (_, _) => RestoreWindowPlacement();
-        FormClosing += (_, _) => { CaptureProgress(); SaveWindowPlacement(); SaveSettings(); };
+        FormClosing += (_, _) => { CaptureProgress(); SavePips(); SaveWindowPlacement(); SaveSettings(); };
         Resize += (_, _) => ApplyResponsiveLayout();
-        player.EnableKeyInput = false; player.EnableMouseInput = false;
-        // VLC raises these on its own thread; the work happens on the UI thread.
-        player.Paused += (_, _) => PostToUi(SyncPauseState); player.Playing += (_, _) => PostToUi(SyncPauseState);
-        player.Stopped += (_, _) => PostToUi(SyncPauseState); player.EndReached += (_, _) => PostToUi(OnPlaybackEnded);
-        player.ESAdded += (_, _) => PostToUi(SyncTracks);
-        video.DoubleClick += (_, _) => ToggleImmersive(); radioArt.DoubleClick += (_, _) => ToggleImmersive();
+        radioArt.DoubleClick += (_, _) => ToggleImmersive();
         ticker.Tick += (_, _) =>
         {
-            UpdatePlayback(); SyncKeepAwake();
+            UpdatePlayback(); UpdatePips(); SyncKeepAwake();
             if (youTubeOpen && !youTube.Poll()) { youTubeOpen = false; youTubeMessage.Text = "YouTube was closed."; youTubeRetry.Visible = true; }
             PauseMusicForFirefox();
         };
         ticker.Start();
         Move += (_, _) => SyncYouTube();
-        Activated += (_, _) => youTube.Raise();
+        Activated += (_, _) => { youTube.Raise(); RaisePips(); };
         debounce.Tick += (_, _) => { debounce.Stop(); ApplyFilters(); if (view == "Radio") SearchRadio(); };
         search.TextChanged += (_, _) => { debounce.Stop(); debounce.Start(); };
         categories.SelectionChanged += ApplyFilters;
@@ -254,6 +254,7 @@ public sealed partial class MainForm : Form
             if (e.KeyCode == Keys.Space) { spaceHandled = true; if (!spaceDown) TogglePause(); spaceDown = true; e.SuppressKeyPress = true; }
             else if (e.KeyCode == Keys.S && current != null && current.Kind != "Radio") { ToggleSubtitles(); e.SuppressKeyPress = true; }
             else if (e.KeyCode == Keys.A && current != null && current.Kind != "Radio") { NextAudio(); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.P && current != null) { PopOut(); e.SuppressKeyPress = true; }
         };
         // Buttons act when Space is released. The Space that paused must not also press the button that has the focus
         // (usually Play / Pause itself, which started the film again at once).
@@ -367,15 +368,20 @@ public sealed partial class MainForm : Form
         now.SetBounds(130, 0, 600, 48); now.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right; playerHeader.Controls.Add(now);
         var controls = playerControls;
         pause.Click += (_, _) => TogglePause();
-        controls.Controls.Add(pause); controls.Controls.Add(seek); timing.Size = new Size(125, 38); controls.Controls.Add(timing);
-        seek.Scroll += (_, _) => { if (player.IsSeekable) player.Position = seek.Value/1000f; };
+        controls.Controls.Add(pause); var seekLine = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 7, 0, 0) }; // a track bar draws along its top: level with the buttons
+        seekLine.Controls.Add(seek); seekGroup.Controls.Add(seekLine); seekGroup.Controls.Add(skipBack); seekGroup.Controls.Add(skipForward); controls.Controls.Add(seekGroup); timing.Size = new Size(125, 38); controls.Controls.Add(timing);
+        skipBack.Click += (_, _) => SkipTen(-1); skipForward.Click += (_, _) => SkipTen(1);
+        windowTips.SetToolTip(skipBack, skipBack.AccessibleName); windowTips.SetToolTip(skipForward, skipForward.AccessibleName);
+        seek.Scroll += (_, _) => { skipTarget = null; if (player.IsSeekable) player.Position = seek.Value/1000f; };
         var volume = volumeSlider;
         volume.Scroll += (_, _) => player.Volume = volume.Value;
         var volumeLabel = Label("VOL", 9, Theme.Muted); volumeLabel.Size = new Size(34, 38); controls.Controls.Add(volumeLabel); controls.Controls.Add(volume);
         favorite.Click += (_, _) => { if (current != null) ToggleFavorite(current); }; controls.Controls.Add(favorite);
         tracksButton.Click += (_, _) => OpenTracksMenu(); controls.Controls.Add(tracksButton);
         windowTips.SetToolTip(tracksButton, "Choose the audio track and subtitles (A: next audio, S: subtitles on / off)");
-        video.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) OpenTracksMenu(Cursor.Position); };
+        WireVideo(video);
+        popOut.Click += (_, _) => PopOut(); controls.Controls.Add(popOut);
+        windowTips.SetToolTip(popOut, "Keep this playing in a small window while you do something else (P)");
         // Each click moves to the next style; radio keeps playing throughout.
         visualsButton.Click += (_, _) => { int i = Array.IndexOf(VisualStyles, settings.RadioVisuals); settings.RadioVisuals = VisualStyles[(i + 1) % VisualStyles.Length]; SaveSettings(); ShowRadioVisuals(); };
         controls.Controls.Add(visualsButton);
@@ -509,7 +515,7 @@ public sealed partial class MainForm : Form
             pause.Text = "▶  Play";
             favorite.Text = "☆ Favorite";
             ShowRadioVisuals();
-            seek.Enabled = false;
+            seek.Enabled = skipBack.Enabled = skipForward.Enabled = false; skipTarget = null;
             seek.Value = 0;
             timing.Text = "00:00 / LIVE";
             guide.Visible = false;
@@ -814,32 +820,42 @@ public sealed partial class MainForm : Form
     private void WaitForStop() { try { stopping.Wait(TimeSpan.FromSeconds(5)); } catch (AggregateException) { } }
     private void StartPlayback(ChannelItem channel, long resumePosition)
     {
+        // Already in a small window: that one comes back, rather than a second connection to the same stream.
+        if (pips.Find(p => p.Item.Url == channel.Url) is { } open) { BringBack(open); return; }
         CaptureProgress();
+        if (current == null) QuietPips();
         musicWeb?.PauseMedia();
         WaitForStop();
         player.Stop();
         endedRecorded = false;
         pendingResume = resumePosition > 0 ? resumePosition : null;
         resumeDeadline = DateTime.UtcNow.AddSeconds(40); nextHistorySave = DateTime.UtcNow.AddSeconds(10);
-        current = channel; now.Text = channel.Name; favorite.Text = channel.Favorite ? "★ Favorited" : "☆ Favorite";
+        if (channel.Kind == "Radio") radio.CountClick(channel.StationId);
+        ShowPlaying(channel, false);
+        using var media = new Media(vlc, channel.Url, FromType.FromLocation);
+        player.Play(media); player.Volume = volumeSlider.Value;
+    }
+    // The player page for something that starts, or comes back from a small window.
+    private void ShowPlaying(ChannelItem channel, bool paused)
+    {
+        current = channel; skipTarget = null; now.Text = channel.Name; favorite.Text = channel.Favorite ? "★ Favorited" : "☆ Favorite";
         // Radio has no picture: show the station card where the video would be.
         bool isRadio = channel.Kind == "Radio";
-        endHandledFor = null; wantPaused = false; pauseOverlay.Visible = false; ResetTracks();
+        endHandledFor = null; wantPaused = paused; pauseOverlay.Visible = false; ResetTracks();
         PreparePoster(channel);
         video.Visible = !isRadio;
-        if (isRadio) { radioArt.ShowStation(channel); radioVisuals.ShowStation(channel); radio.CountClick(channel.StationId); }
+        if (isRadio) { radioArt.ShowStation(channel); radioVisuals.ShowStation(channel); }
         ShowRadioVisuals();
         SuspendLayout(); library.Visible = false; playback.Visible = true; ResumeLayout(true);
         ApplyResponsiveLayout();
-        using var media = new Media(vlc, channel.Url, FromType.FromLocation);
-        player.Play(media); player.Volume = volumeSlider.Value;
     }
     // While something plays (a channel, a film, an episode or radio), Windows keeps the display on and doesn't sleep.
     // The request belongs to the UI thread, which is where the ticker runs; it is dropped as soon as playback stops.
     private bool keepingAwake;
     private void SyncKeepAwake()
     {
-        bool playing = !resourcesDisposed && current != null && (player.IsPlaying || player.State is VLCState.Opening or VLCState.Buffering);
+        static bool Runs(MediaPlayer p) => p.IsPlaying || p.State is VLCState.Opening or VLCState.Buffering;
+        bool playing = !resourcesDisposed && (current != null && Runs(player) || pips.Any(p => Runs(p.Player)));
         if (playing == keepingAwake) return;
         keepingAwake = playing;
         SetThreadExecutionState(playing ? EsContinuous | EsSystemRequired | EsDisplayRequired : EsContinuous);
@@ -861,7 +877,9 @@ public sealed partial class MainForm : Form
         { CaptureProgress(); nextHistorySave = DateTime.UtcNow.AddSeconds(10); }
         if (player.State == VLCState.Ended) { OnPlaybackEnded(); if (current == null) return; } // in case VLC's event was missed
         SyncPauseState(); SyncTracks();
+        if (player.State == VLCState.Error && pips.Count > 0) status.Text = "Your provider may not allow this many streams at once. Close a popped-out one and try again.";
         seek.Enabled = player.IsSeekable;
+        skipBack.Enabled = skipForward.Enabled = player.IsSeekable && player.Length > 0;
         if (!seek.Capture) seek.Value = Math.Clamp((int)(player.Position*1000), 0, 1000);
         timing.Text = player.State == VLCState.Error ? "Playback failed" : player.Length > 0 ? $"{TimeSpan.FromMilliseconds(Math.Max(0, player.Time)):hh\\:mm\\:ss} / {TimeSpan.FromMilliseconds(player.Length):hh\\:mm\\:ss}" : player.State == VLCState.Opening || player.State == VLCState.Buffering ? "Connecting…" : "● LIVE";
     }
@@ -975,11 +993,9 @@ public sealed partial class MainForm : Form
             return;
         }
         if (finished.Kind != "Series" || finished.Episodes.Count > 0) return;
-        var show = SeriesCardFor(finished);
-        int index = show?.Episodes.FindIndex(e => e.Url == finished.Url) ?? -1;
-        if (show != null && index >= 0 && index + 1 < show.Episodes.Count)
+        var (show, next) = NextEpisode(finished);
+        if (next != null)
         {
-            var next = show.Episodes[index + 1];
             StartPlayback(next, 0);
             status.Text = next.SeasonNumber.HasValue && next.EpisodeNumber.HasValue ? $"▶  Up next: S{next.SeasonNumber} E{next.EpisodeNumber}" : "▶  Up next: " + next.Name;
             return;
@@ -989,15 +1005,23 @@ public sealed partial class MainForm : Form
         if (seriesBrowser.Visible && seriesBrowser.Current is { } open && SeriesCatalog.Key(open) == SeriesCatalog.Key(show)) seriesBrowser.ShowOverview();
         else { detailsHistory.Clear(); currentDetails = null; OpenDetails(new DetailsPage(seriesBrowser, show, null), reload: true); }
     }
-    private void CaptureProgress()
+    private (ChannelItem? Show, ChannelItem? Next) NextEpisode(ChannelItem episode)
     {
-        if (resourcesDisposed || current == null || !WatchHistory.Tracks(current) || pendingResume.HasValue) return;
-        bool ended = player.State == VLCState.Ended;
-        if (ended && endedRecorded) return;
-        long time = player.Time;
-        if (!ended && (time <= 0 || player.State is VLCState.Opening or VLCState.Error or VLCState.Stopped)) return;
-        if (!watchHistory.Save(current, time, player.Length, ended)) status.Text = "Unable to save watch history";
-        else endedRecorded = ended;
+        if (episode.Kind != "Series" || episode.Episodes.Count > 0) return (null, null);
+        var show = SeriesCardFor(episode);
+        int index = show?.Episodes.FindIndex(e => e.Url == episode.Url) ?? -1;
+        return (show, show != null && index >= 0 && index + 1 < show.Episodes.Count ? show.Episodes[index + 1] : null);
+    }
+    private void CaptureProgress() { if (current != null) SaveProgress(current, player, pendingResume, ref endedRecorded); }
+    private void SaveProgress(ChannelItem item, MediaPlayer from, long? resume, ref bool recorded)
+    {
+        if (resourcesDisposed || !WatchHistory.Tracks(item) || resume.HasValue) return;
+        bool ended = from.State == VLCState.Ended;
+        if (ended && recorded) return;
+        long time = from.Time;
+        if (!ended && (time <= 0 || from.State is VLCState.Opening or VLCState.Error or VLCState.Stopped)) return;
+        if (!watchHistory.Save(item, time, from.Length, ended)) status.Text = "Unable to save watch history";
+        else recorded = ended;
     }
     // Loads the selected playlist and shows it at once; then (if enabled) loads the other playlists one by one
     // and merges them in, skipping channels whose address is already listed.
@@ -1231,7 +1255,7 @@ public sealed partial class MainForm : Form
             pageRestoreState = WindowState; pageRestoreBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             pageRestoreMinimum = MinimumSize;
             home.Controls.Remove(page); Controls.Add(page); page.BringToFront();
-            MinimumSize = Size.Empty; WindowState = FormWindowState.Normal; Bounds = Screen.FromHandle(Handle).Bounds; TopMost = true;
+            MinimumSize = Size.Empty; WindowState = FormWindowState.Normal; Bounds = Screen.FromHandle(Handle).Bounds; TopMost = true; RaisePips();
         }
         else
         {
@@ -1300,7 +1324,7 @@ public sealed partial class MainForm : Form
         guide.Visible = !immersive && restoreGuide;
         playback.ResumeLayout(true); ResumeLayout(true);
         ApplyResponsiveLayout();
-        video.Focus();
+        video.Focus(); RaisePips();
     }
 
     // One place decides what is shown for the current window size and mode, so a window snapped to half
@@ -1337,6 +1361,8 @@ public sealed partial class MainForm : Form
             playerHeader.Height = S(compactPlayer ? 44 : 48);
             playerControls.Padding = new Padding(S(12), S(6), S(8), S(4));
             foreach (var c in compactPlayerHidden) c.Visible = !compactPlayer;
+            popOut.Text = compactPlayer ? "⧉" : "⧉  Pop out"; popOut.Width = S(compactPlayer ? 40 : 112);
+            popOut.Visible = ClientSize.Width >= S(530); // the smallest window keeps its controls on two rows; P still works
             // Full screen shows the controls only while paused: the timeline and the way out, not Guide or Expand.
             guideButton.Visible = expandButton.Visible = !compactPlayer && !immersive;
             if (compactPlayer && guide.Visible) guide.Visible = false;
@@ -1351,10 +1377,10 @@ public sealed partial class MainForm : Form
     {
         int others = 0;
         foreach (Control c in playerControls.Controls)
-            if (c != seek && c.Visible) others += c.Width + c.Margin.Horizontal;
-        int width = playerControls.ClientSize.Width - playerControls.Padding.Horizontal - seek.Margin.Horizontal - others - S(4);
-        width = Math.Max(S(120), width);
-        if (seek.Width != width) seek.Width = width;
+            if (c != seekGroup && c.Visible) others += c.Width + c.Margin.Horizontal;
+        int width = playerControls.ClientSize.Width - playerControls.Padding.Horizontal - seekGroup.Margin.Horizontal - others - S(4);
+        width = Math.Max(S(120) + skipBack.Width + skipForward.Width, width);
+        if (seekGroup.Width != width) seekGroup.Width = width;
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -1497,7 +1523,7 @@ public sealed partial class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !resourcesDisposed) { resourcesDisposed = true; lifetime.Cancel(); metadataClient.Dispose(); omdbClient.Dispose(); people.Dispose(); languageDirectory.Dispose(); bannerImages.Dispose(); radioRequest?.Cancel(); radioRequest?.Dispose(); radio.Dispose(); news.Dispose(); youTube.Dispose(); activeGame?.Dispose(); cursorTimer.Dispose(); padTimer.Dispose(); if (cursorHidden) Cursor.Show(); windowTips.Dispose(); tracksMenu.Dispose(); ticker.Dispose(); debounce.Dispose(); video.MediaPlayer = null; WaitForStop(); player.Dispose(); vlc.Dispose(); http.Dispose(); lifetime.Dispose(); }
+        if (disposing && !resourcesDisposed) { resourcesDisposed = true; lifetime.Cancel(); metadataClient.Dispose(); omdbClient.Dispose(); people.Dispose(); languageDirectory.Dispose(); bannerImages.Dispose(); radioRequest?.Cancel(); radioRequest?.Dispose(); radio.Dispose(); news.Dispose(); youTube.Dispose(); activeGame?.Dispose(); cursorTimer.Dispose(); padTimer.Dispose(); if (cursorHidden) Cursor.Show(); windowTips.Dispose(); tracksMenu.Dispose(); ticker.Dispose(); DisposePips(); debounce.Dispose(); video.MediaPlayer = null; WaitForStop(); player.Dispose(); vlc.Dispose(); http.Dispose(); lifetime.Dispose(); }
         base.Dispose(disposing);
     }
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
