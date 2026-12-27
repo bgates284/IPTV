@@ -109,6 +109,8 @@ moreButton.addEventListener("click", (e) => { e.stopPropagation(); moreMenu.hidd
 document.addEventListener("pointerdown", (e) => { if (!moreMenu.hidden && !moreMenu.contains(e.target) && !moreButton.contains(e.target)) moreMenu.hidden = true; });
 
 function switchView(name) {
+  // Clicking the section being watched or read about is a way back to its list: the place in it is kept.
+  const goingBack = name === view && shelf === SHELF_ALL && !inNews && !search.value && categories.selected === "All categories" && (!$("playback").hidden || details.visible);
   closeDetails();
   // A built-in game ends. A game page stays until Games is opened again, told to save and pause meanwhile (as the desktop app does).
   if (games.game && !pageGame) showGamesMenu();
@@ -130,7 +132,7 @@ function switchView(name) {
   if (search.value) search.value = "";
   categories.selectChoice("All categories");
   updateShelfHeader();
-  showLibrary(); applyFilters();
+  showLibrary(); applyFilters(goingBack);
 }
 
 const toggleDefs = {
@@ -300,7 +302,7 @@ function closeDetails() {
   closeLayer("details");
   details.hide();
   $("library-view").hidden = view === "YouTube" || view === "Games" || view === "Music";
-  if (!$("library-view").hidden) grid.el.focus();
+  if (!$("library-view").hidden) grid.el.focus({ preventScroll: true });
 }
 
 // ---- News -----------------------------------------------------------------------------------------------
@@ -420,7 +422,6 @@ function startPlayback(item, resumeMs) {
   const isRadio = item.kind === "Radio"; if (isRadio) dirs.countClick(item.stationId);
   showPlaying(item);
   player.server = server;
-  player.setVolume(settings.volume / 100);
   // Visuals need the sound routed through Web Audio, which a browser only starts on a click: this is one.
   player.visuals = isRadio && settings.visuals !== "off"; if (player.visuals) visuals.ensureAudio();
   player.play(item.url, { radio: isRadio, startAtMs: resumeMs });
@@ -460,7 +461,6 @@ function showLibrary() {
     player.stop(); stopYouTube();
     current = null;
     $("now-playing").textContent = "Choose something to watch";
-    $("guide").hidden = true;
     updatePlaybackUI();
   }
   details.refreshProgress(); details.refreshFavorite();
@@ -468,6 +468,7 @@ function showLibrary() {
   $("playback").hidden = true; $("library").hidden = false;
   if (wasHidden) applyFilters(true);
   updateResponsive();
+  if (wasHidden && !$("library-view").hidden) grid.el.focus({ preventScroll: true }); // the arrow keys and the controller carry on from there
 }
 function updateFavoriteButton() { $("player-favorite").textContent = current?.favorite ? "★ Favorited" : "☆ Favorite"; }
 
@@ -558,6 +559,9 @@ function fillPauseCard(item) {
     ? [item.seasonNumber == null ? "" : item.seasonNumber === 0 ? "Specials" : `Season ${item.seasonNumber}`, item.episodeNumber == null ? "" : `Episode ${item.episodeNumber}`].filter(Boolean).join("   ·   ")
     : movie.year;
   box.querySelector(".pause-episode").textContent = series ? item.episodeTitle : "";
+  const { next } = nextEpisode(item), button = box.querySelector(".pause-next");
+  button.hidden = !next;
+  button.textContent = !next ? "" : next.seasonNumber != null && next.episodeNumber != null ? `▶▶   Next episode   ·   S${next.seasonNumber} E${next.episodeNumber}` : "▶▶   Next episode";
   box.querySelector(".pause-hint").textContent = matchMedia("(pointer: coarse)").matches ? "Tap to resume" : "Space or click to resume";
 }
 // The posters known, best first: the details page's (often the provider's larger one), then the playlist's artwork.
@@ -586,8 +590,8 @@ function popOut(at = null) {
   // The visuals' sound element stays with the player page, so a station using it starts again in a plain one.
   const again = p.analysed; if (again) p.stop();
   p.audio = null; p.video = moved; p.visuals = false;
-  player = createPlayer(fresh); player.server = server; player.setVolume(settings.volume / 100);
-  const pip = new PipPanel(item, p, settings.volume, { onBack: bringBack, onClose: closePip, art: radio ? stationArt(item) : null });
+  player = createPlayer(fresh); player.server = server;
+  const pip = new PipPanel(item, p, 100, { onBack: bringBack, onClose: closePip, art: radio ? stationArt(item) : null });
   pip.recorded = endedRecorded; if (at) pip.putAt(at); else pip.putBeside(pips);
   pips.push(pip);
   if (again) p.play(item.url, { radio: true });
@@ -611,7 +615,7 @@ function bringBack(pip) {
   const idle = $("video"), video = pip.player.main;
   player.stop(); idle.removeAttribute("id"); moveVideo(video, $("stage"), idle); idle.remove(); video.id = "video"; video.muted = false;
   pip.remove();
-  player = pip.player; player.audio = $("radio-audio"); player.setVolume(settings.volume / 100);
+  player = pip.player; player.audio = $("radio-audio"); player.setVolume(1);
   endedRecorded = pip.recorded; nextHistorySave = Date.now() + 10000;
   showPlaying(pip.item);
 }
@@ -708,6 +712,10 @@ document.addEventListener("pointerdown", (e) => { if (!e.target.closest?.("#trac
 // A clicked button lets go of the focus, so Space goes on meaning pause rather than pressing that button again.
 $("player-controls").addEventListener("click", (e) => { if (e.detail) e.target.closest("button")?.blur(); });
 $("pause-card").addEventListener("click", () => player.togglePause());
+const pauseNext = document.querySelector("#pause-card .pause-next");
+pauseNext.addEventListener("mousedown", (e) => e.preventDefault()); // keeps the focus where it was, so Space still pauses
+pauseNext.addEventListener("click", (e) => { e.stopPropagation(); skipToNextEpisode(); });
+const canSkipToNext = () => !$("pause-card").hidden && !pauseNext.hidden;
 // The show an episode belongs to, with its episodes in order (as on its page). Cached for the current playlist.
 let seriesCardCache = null;
 function seriesCardFor(episode) {
@@ -732,17 +740,19 @@ function playbackEnded() {
   }
   if (finished.kind !== "Series" || finished.episodes) return;
   const { show, next } = nextEpisode(finished);
-  if (next) {
-    startPlayback(next, 0);
-    toast(next.seasonNumber != null && next.episodeNumber != null ? `▶  Up next: S${next.seasonNumber} E${next.episodeNumber}` : `▶  Up next: ${next.name}`);
-    return;
-  }
+  if (next) { playNext(next); return; }
   showLibrary();
   if (!show) return;
   if (details.visible && details.item?.episodes && catalog.seriesKey(details.item) === catalog.seriesKey(show)) { details.closeEpisodes(); details.refreshProgress(); }
   else { detailsHistory.length = 0; currentDetails = null; openDetails({ card: show }); }
 }
 
+function playNext(next) {
+  startPlayback(next, 0);
+  toast(next.seasonNumber != null && next.episodeNumber != null ? `▶  Up next: S${next.seasonNumber} E${next.episodeNumber}` : `▶  Up next: ${next.name}`);
+}
+/** The pause screen's button (or N): on to the next episode without finishing this one, whose place is kept. */
+function skipToNextEpisode() { const { next } = canSkipToNext() ? nextEpisode(current) : {}; if (next) playNext(next); }
 function nextEpisode(episode) {
   if (episode.kind !== "Series" || episode.episodes) return {};
   const show = seriesCardFor(episode), i = show ? show.episodes.findIndex((e) => e.url === episode.url) : -1;
@@ -767,8 +777,6 @@ for (const [id, by] of [["skip-back", -10], ["skip-forward", 10]]) {
   $(id).addEventListener("mousedown", (e) => e.preventDefault()); // keeps the focus where it was, so Space still pauses
   $(id).addEventListener("click", () => { player.skip(by); updatePlaybackUI(); });
 }
-$("volume").value = settings.volume;
-$("volume").addEventListener("input", (e) => { settings.volume = Number(e.target.value); player.setVolume(settings.volume / 100); });
 // Visuals for radio: each click moves to the next style. Turning them on or off restarts the station, because
 // the sound moves to (or from) the element the visuals listen to; between styles it carries straight on.
 $("visuals-button").addEventListener("click", () => {
@@ -776,15 +784,12 @@ $("visuals-button").addEventListener("click", () => {
   const was = settings.visuals; settings.visuals = STYLES[(STYLES.indexOf(was) + 1) % STYLES.length]; persist();
   if ((was === "off") !== (settings.visuals === "off")) startPlayback(current, 0); else updatePlaybackUI();
 });
-$("volume").addEventListener("change", persist);
 $("player-favorite").addEventListener("click", () => current && toggleFavorite(current));
-$("guide-button").addEventListener("click", () => { $("guide").hidden = !$("guide").hidden; });
-$("expand-button").addEventListener("click", () => setExpanded(!document.body.classList.contains("expanded")));
 $("fullscreen-button").addEventListener("click", toggleFullscreen);
 $("player-back").addEventListener("click", showLibrary);
 $("stage").addEventListener("dblclick", toggleFullscreen);
 
-function setExpanded(on) { if (on && !current) return; document.body.classList.toggle("expanded", on); $("expand-button").classList.toggle("active", on); updateResponsive(); }
+function setExpanded(on) { if (on && !current) return; document.body.classList.toggle("expanded", on); updateResponsive(); }
 function toggleFullscreen() {
   if (!current) return;
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -992,7 +997,7 @@ let menuRepeat = 0, menuLast = 0;
 // Either controller runs the app, as the keyboard does:
 //   Browsing  D-pad / left stick move · Ⓐ open · Ⓑ back (and to the menu) · Ⓧ favorite · Ⓨ search
 //             L1 / R1 previous / next section · ⋯ next list (All, Recently watched, Favorites) · ☰ play / pause what is playing
-//   Watching  ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · Ⓨ audio & subtitles · ⋯ expand
+//   Watching  ← → back / forward 10 s · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · Ⓨ audio & subtitles · ⋯ expand
 //   Dialogs   D-pad moves between controls · Ⓐ press · Ⓑ close
 // Games (and the focused games list) read the controllers themselves; Start + Select together leave a game.
 // Browsers don't let a controller press
@@ -1093,14 +1098,14 @@ function stepSection(by) {
     }
     if (pressed("y")) { openTracks(); return; }
     if (pressed("b")) { padBack(); return; }
+    // Paused on an episode, ↓ picks the next-episode button and ↑ leaves it.
+    if (canSkipToNext() && step === "ArrowDown") { pauseNext.focus(); return; }
+    if (canSkipToNext() && step === "ArrowUp") { pauseNext.blur(); return; }
+    if (pressed("a") && canSkipToNext() && document.activeElement === pauseNext) { skipToNextEpisode(); return; }
     if (pressed("a") || pressed("start")) { player.togglePause(); return; }
     if (pressed("select")) { setExpanded(!document.body.classList.contains("expanded")); return; }
     if (pressed("x")) { $("player-favorite").click(); return; }
     if ((step === "ArrowLeft" || step === "ArrowRight")) player.skip(step === "ArrowRight" ? 10 : -10);
-    if (step === "ArrowUp" || step === "ArrowDown") {
-      settings.volume = Math.max(0, Math.min(100, settings.volume + (step === "ArrowUp" ? 5 : -5)));
-      $("volume").value = settings.volume; player.setVolume(settings.volume / 100); persist();
-    }
     return;
   }
   if (pressed("l1")) { stepSection(-1); return; }
@@ -1215,6 +1220,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "s" || e.key === "S") { toggleSubtitles(); return; }
     if (e.key === "a" || e.key === "A") { nextAudio(); return; }
   }
+  if (playing && !typing && canSkipToNext() && (e.key === "n" || e.key === "N") && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) { skipToNextEpisode(); return; }
   if (playing && !typing && current && (e.key === "p" || e.key === "P") && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) { popOut(); return; }
   if (e.key !== "Escape" || typing && e.target !== search) return;
   if ((games.game || pageGame) && !$("game-view").hidden) { showGamesMenu(); return; }

@@ -8,7 +8,7 @@ namespace STREAM;
 //   Browsing          D-pad / left stick move · Ⓐ open · Ⓑ back (and to the menu) · Ⓧ favorite · Ⓨ search
 //                     L1 / R1 previous / next section · ⋯ full screen · ☰ play / pause what is playing
 //   In a game         ☰ + L1 / R1 previous / next section · ☰ + ⋯ leave the game
-//   Watching          ← → back / forward 10 s · ↑ ↓ volume · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · Ⓨ audio & subtitles · ⋯ full screen
+//   Watching          ← → back / forward 10 s · Ⓐ or ☰ play / pause · Ⓑ back · Ⓧ favorite · Ⓨ audio & subtitles · ⋯ full screen
 //   Dialogs           D-pad moves between controls · Ⓐ press · Ⓑ close
 //
 // Games read the controllers themselves, so the bridge stands aside while one is open. Keys are only sent while a
@@ -210,7 +210,7 @@ public sealed partial class MainForm
     }
 
     // ---- Watching ---------------------------------------------------------------------------------------------
-    // ← → skip 10 s, L1 / R1 skip a minute (Live TV: previous / next channel), ↑ ↓ volume, Ⓐ or ☰ play / pause, Ⓑ stop
+    // ← → skip 10 s, L1 / R1 skip a minute (Live TV: previous / next channel), Ⓐ or ☰ play / pause, Ⓑ stop
     // and go back, Ⓧ favorite, Ⓨ audio and subtitles, ⋯ full screen. In full screen the controls show for a moment after a skip.
     // L2 pops it out and R2 brings the newest small window back (PipPad in MainForm.Pip.cs).
     private DateTime padControlsUntil;
@@ -218,6 +218,9 @@ public sealed partial class MainForm
     {
         if (pressed.HasFlag(Pad.B)) { PadBack(); return; }
         // Not through the button, which can't be pressed while full screen hides it.
+        // Paused on an episode, ↓ picks the next-episode button and ↑ leaves it.
+        if (pauseOverlay.Visible && step is Pad.Down or Pad.Up) { pauseOverlay.NextPicked = step == Pad.Down; return; }
+        if (pressed.HasFlag(Pad.A) && pauseOverlay.Visible && pauseOverlay.NextPicked) { SkipToNextEpisode(); return; }
         if (pressed.HasFlag(Pad.A) || pressed.HasFlag(Pad.Start)) { TogglePause(); return; }
         if (pressed.HasFlag(Pad.Y)) { OpenTracksMenu(); return; }
         if (pressed.HasFlag(Pad.Select) && current != null) { ToggleImmersive(); return; }
@@ -231,12 +234,6 @@ public sealed partial class MainForm
             return;
         }
         if (step is Pad.Left or Pad.Right && seekable) SkipBy(step == Pad.Right ? 10_000 : -10_000);
-        if (step is Pad.Up or Pad.Down)
-        {
-            volumeSlider.Value = Math.Clamp(volumeSlider.Value + (step == Pad.Up ? 5 : -5), volumeSlider.Minimum, volumeSlider.Maximum);
-            player.Volume = volumeSlider.Value;
-            ShowControlsBriefly();
-        }
     }
     private void SkipTen(int by) { if (current != null && player.IsSeekable && player.Length > 0) SkipBy(by * 10_000); }
     // VLC reports the new time a moment after it is asked to move, so quick presses add up from where the last one aimed.
@@ -294,7 +291,6 @@ public sealed partial class MainForm
         if (musicFullScreen) { SetMusicFullScreen(false); return; }
         if (youTubeFullScreen) { SetYouTubeFullScreen(false); return; }
         if (immersive) { ToggleImmersive(); return; }
-        if (fullscreen) { SetFullscreen(); return; }
         if (playback.Visible && !library.Visible) { ShowLibrary(); return; }
         if (library.Visible && (seriesBrowser.Visible || movieBrowser.Visible || personBrowser.Visible)) { DetailsBack(); return; }
         if (inNews && library.Visible && grid.Visible) { ExitNews(); return; }

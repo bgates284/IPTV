@@ -47,7 +47,6 @@ public sealed partial class MainForm : Form
     private readonly SkipButton skipBack = new(false) { Dock = DockStyle.Left, Enabled = false }, skipForward = new(true) { Dock = DockStyle.Right, Enabled = false };
     private readonly ModernButton pause = new() { Text = "Play / Pause", Width = 110 };
     private readonly ModernButton favorite = new() { Text = "☆ Favorite", Width = 120 };
-    private readonly BufferedPanel guide = new() { Dock = DockStyle.Right, Width = 260, Visible = false, BackColor = Theme.Surface, Padding = new Padding(16) };
     private readonly ToolTip windowTips = new();
     private readonly Dictionary<string, ModernButton> nav = new();
     private readonly System.Windows.Forms.Timer ticker = new() { Interval = 1000 };
@@ -70,7 +69,7 @@ public sealed partial class MainForm : Form
     private readonly RadioArtView radioArt = new() { Dock = DockStyle.Fill };
     // A paused film or episode: its poster, title, season and episode in place of the picture (see PauseOverlay).
     private readonly PauseOverlay pauseOverlay = new();
-    private ModernButton guideButton = null!, expandButton = null!, fullscreenButton = null!;
+    private ModernButton fullscreenButton = null!;
     // Optional music visuals while radio plays (Visuals button), in place of the station card.
     private readonly RadioVisualsHost radioVisuals = new() { Dock = DockStyle.Fill };
     private readonly ModernButton visualsButton = new() { Text = "♫  Visuals: Off", Width = 170, Visible = false, AccessibleName = "Radio visuals" };
@@ -148,16 +147,13 @@ public sealed partial class MainForm : Form
     private bool endedRecorded;
     private ChannelItem? current;
     private string view = "Live TV";
-    private bool fullscreen; // Expanded player with controls.
     private bool immersive;
     private Rectangle immersiveRestoreBounds;
     private FormWindowState immersiveRestoreState;
     private bool immersiveRestoreTopMost;
-    private bool restoreGuide;
     private Size immersiveMinimumSize;
     private readonly BufferedPanel playerHeader = new() { Dock = DockStyle.Top, Height = 62 };
     private readonly FlowLayoutPanel playerControls = new() { Dock = DockStyle.Bottom, Height = 120, BackColor = Theme.Surface, Padding = new Padding(12, 14, 8, 8), WrapContents = true };
-    private FormWindowState priorState;
     private int loadVersion;
     private bool resourcesDisposed;
     private readonly string settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPTVDashboard", "settings.json");
@@ -176,12 +172,11 @@ public sealed partial class MainForm : Form
     private IEnumerable<ModernButton> HeaderToggles => ShelvesVisible ? (MovieSortShown ? shelfButtons.Values.Append(movieSort) : shelfButtons.Values) : view == "Favorites" ? favoriteKindButtons.Values : view == "Live TV" && inNews && newsBack != null ? new[] { newsBack } : Enumerable.Empty<ModernButton>();
     // Fullscreen playback hides the pointer after a short pause; any movement brings it back.
     private readonly System.Windows.Forms.Timer cursorTimer = new() { Interval = 200 };
-    private readonly TrackBar volumeSlider = new() { Minimum = 0, Maximum = 100, Value = 80, TickStyle = TickStyle.None, AutoSize = false, Width = 95, Height = 31, Margin = new Padding(3, 10, 3, 3), AccessibleName = "Volume" };
+    private const int FullVolume = 100; // Windows and the speakers set the loudness
     private Point lastCursor; private DateTime lastCursorMove = DateTime.Now; private bool cursorHidden;
     private static readonly string[] NavNames = { "Live TV", "Movies", "Series", "Radio", "Music", "Kids", "Favorites", "YouTube", "Games", "Settings" };
     private static readonly string[] NavIcons = { "◉", "▶", "▤", "♫", "♪", "☺", "★", "▷", "◆", "⚙" };
     private readonly List<Control> wideSidebarOnly = new();
-    private readonly List<Control> compactPlayerHidden = new();
     private bool ShelvesVisible => view is "Movies" or "Series";
     // Sizes set at runtime are in 96-DPI units and must be scaled; WinForms only auto-scales the initial layout.
     // Before that initial scaling runs, values stay unscaled (the auto-scale will scale them).
@@ -254,6 +249,7 @@ public sealed partial class MainForm : Form
             if (e.KeyCode == Keys.Space) { spaceHandled = true; if (!spaceDown) TogglePause(); spaceDown = true; e.SuppressKeyPress = true; }
             else if (e.KeyCode == Keys.S && current != null && current.Kind != "Radio") { ToggleSubtitles(); e.SuppressKeyPress = true; }
             else if (e.KeyCode == Keys.A && current != null && current.Kind != "Radio") { NextAudio(); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.N && pauseOverlay.Visible && pauseOverlay.HasNext) { SkipToNextEpisode(); e.SuppressKeyPress = true; }
             else if (e.KeyCode == Keys.P && current != null) { PopOut(); e.SuppressKeyPress = true; }
         };
         // Buttons act when Space is released. The Space that paused must not also press the button that has the focus
@@ -364,7 +360,7 @@ public sealed partial class MainForm : Form
         gamesPanel.Controls.Add(gamesMenu); gamesPanel.Controls.Add(gamesHeader); gamesPanel.Controls.Add(gameView);
         library.Controls.Add(gamesPanel);
         library.Controls.Add(grid); library.Controls.Add(libraryHeader); library.Controls.Add(seriesBrowser); library.Controls.Add(movieBrowser); library.Controls.Add(personBrowser);
-        playerHeader.Controls.Add(Button("‹  Library", 110, () => { if (fullscreen) SetFullscreen(); ShowLibrary(); }));
+        playerHeader.Controls.Add(Button("‹  Library", 110, () => ShowLibrary()));
         now.SetBounds(130, 0, 600, 48); now.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right; playerHeader.Controls.Add(now);
         var controls = playerControls;
         pause.Click += (_, _) => TogglePause();
@@ -373,9 +369,6 @@ public sealed partial class MainForm : Form
         skipBack.Click += (_, _) => SkipTen(-1); skipForward.Click += (_, _) => SkipTen(1);
         windowTips.SetToolTip(skipBack, skipBack.AccessibleName); windowTips.SetToolTip(skipForward, skipForward.AccessibleName);
         seek.Scroll += (_, _) => { skipTarget = null; if (player.IsSeekable) player.Position = seek.Value/1000f; };
-        var volume = volumeSlider;
-        volume.Scroll += (_, _) => player.Volume = volume.Value;
-        var volumeLabel = Label("VOL", 9, Theme.Muted); volumeLabel.Size = new Size(34, 38); controls.Controls.Add(volumeLabel); controls.Controls.Add(volume);
         favorite.Click += (_, _) => { if (current != null) ToggleFavorite(current); }; controls.Controls.Add(favorite);
         tracksButton.Click += (_, _) => OpenTracksMenu(); controls.Controls.Add(tracksButton);
         windowTips.SetToolTip(tracksButton, "Choose the audio track and subtitles (A: next audio, S: subtitles on / off)");
@@ -385,17 +378,13 @@ public sealed partial class MainForm : Form
         // Each click moves to the next style; radio keeps playing throughout.
         visualsButton.Click += (_, _) => { int i = Array.IndexOf(VisualStyles, settings.RadioVisuals); settings.RadioVisuals = VisualStyles[(i + 1) % VisualStyles.Length]; SaveSettings(); ShowRadioVisuals(); };
         controls.Controls.Add(visualsButton);
-        radioVisuals.KeyRequested += key => BeginInvoke(() => { if (key == "toggle" || key == "F11") ToggleImmersive(); else if (immersive) ToggleImmersive(); else if (fullscreen) SetFullscreen(); });
-        guideButton = Button("Guide", 76, () => guide.Visible = !guide.Visible); expandButton = Button("⛶  Expand", 110, SetFullscreen);
-        controls.Controls.Add(guideButton); controls.Controls.Add(expandButton);
+        radioVisuals.KeyRequested += key => BeginInvoke(() => { if (key == "toggle" || key == "F11") ToggleImmersive(); else if (immersive) ToggleImmersive(); });
         fullscreenButton = Button("⛶  Fullscreen", 130, ToggleImmersive); controls.Controls.Add(fullscreenButton);
-        pauseOverlay.MouseClick += (_, e) => { if (e.Button == MouseButtons.Right) OpenTracksMenu(Cursor.Position); else if (wantPaused) TogglePause(); };
+        pauseOverlay.MouseClick += (_, e) => { if (e.Button == MouseButtons.Right) OpenTracksMenu(Cursor.Position); else if (pauseOverlay.IsNextAt(e.Location)) SkipToNextEpisode(); else if (wantPaused) TogglePause(); };
         // Controls grow to as many wrapped rows as the width needs; a small window hides the extras.
         controls.AutoSize = true; controls.AutoSizeMode = AutoSizeMode.GrowAndShrink; controls.MinimumSize = new Size(0, 48);
         controls.SizeChanged += (_, _) => FitSeekBar();
-        compactPlayerHidden.AddRange(new Control[] { volumeLabel, volume, guideButton, expandButton });
-        var guideText = Label("CHANNEL GUIDE\n\nNo programme data supplied.\n\nThis M3U source contains channel addresses only. XMLTV programme listings are not configured.", 11, Theme.Muted); guideText.Dock = DockStyle.Fill; guide.Controls.Add(guideText);
-        playback.Controls.Add(pauseOverlay); playback.Controls.Add(radioVisuals); playback.Controls.Add(radioArt); playback.Controls.Add(video); playback.Controls.Add(guide); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
+        playback.Controls.Add(pauseOverlay); playback.Controls.Add(radioVisuals); playback.Controls.Add(radioArt); playback.Controls.Add(video); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
         SwitchView("Live TV"); ResumeLayout(true);
     }
     private void SwitchView(string name)
@@ -403,6 +392,8 @@ public sealed partial class MainForm : Form
         if (musicFullScreen && name != "Music") SetMusicFullScreen(false);
         // A game in full screen comes back into its section first, so the menu is there again.
         if (activeGame != null && fullScreenPage == activeGame) SetPageFullScreen(activeGame, gameView, false);
+        // Clicking the section being watched or read about is a way back to its list: the place in it is kept.
+        bool goingBack = name == view && shelf == ShelfAll && !inNews && search.Text.Length == 0 && (playback.Visible || currentDetails != null);
         CloseDetailsViews();
         view = name; heading.Text = name; shelf = ShelfAll; inNews = false;
         // Each section starts with an empty search; the pending (debounced) search for the old text is dropped.
@@ -423,7 +414,7 @@ public sealed partial class MainForm : Form
         foreach (var pair in nav) { pair.Value.Active = pair.Key == name; pair.Value.Invalidate(); }
         if (name == "Radio") { radioCountryDefault = true; LoadRadio(); }
         UpdateShelfHeader();
-        ShowLibrary(); // filters the new view; filtering it again here doubled the work on large playlists
+        ShowLibrary(goingBack); // filters the new view; filtering it again here doubled the work on large playlists
         if (youTubeView && youTubeWeb == null && !youTube.IsRunning) StartYouTube();
         SyncYouTube();
     }
@@ -501,10 +492,10 @@ public sealed partial class MainForm : Form
         int height = S(8) + free.Count*rowStep;
         if (libraryHeader.Height != height) libraryHeader.Height = height;
     }
-    private void ShowLibrary()
+    // Back from the player, the list is where it was left; another section starts at its top.
+    private void ShowLibrary(bool keepPlace = true)
     {
         if (immersive) ToggleImmersive();
-        if (fullscreen) SetFullscreen();
         if (current != null)
         {
             CaptureProgress();
@@ -518,12 +509,13 @@ public sealed partial class MainForm : Form
             seek.Enabled = skipBack.Enabled = skipForward.Enabled = false; skipTarget = null;
             seek.Value = 0;
             timing.Text = "00:00 / LIVE";
-            guide.Visible = false;
         }
         seriesBrowser.RefreshProgress(); movieBrowser.RefreshFavorite(); movieBrowser.RefreshProgress();
-        ApplyFilters();
+        bool wasPlaying = playback.Visible;
+        refreshInPlace = keepPlace; try { ApplyFilters(); } finally { refreshInPlace = false; }
         SuspendLayout(); playback.Visible = false; library.Visible = true; ResumeLayout(true);
         ApplyResponsiveLayout();
+        if (wasPlaying && keepPlace && grid.Visible) grid.Focus(); // the arrow keys and the controller carry on from there
     }
     private void ApplyFilters()
     {
@@ -665,7 +657,7 @@ public sealed partial class MainForm : Form
     private void DetailsBack()
     {
         if (detailsHistory.Count > 0) OpenDetails(detailsHistory.Pop(), push: false);
-        else CloseDetailsViews();
+        else { CloseDetailsViews(); if (grid.Visible) grid.Focus(); }
     }
     // Playlist titles matching an actor's role: films by title (and year when both have one), series by show name.
     private (List<ChannelItem> Source, int Count, Dictionary<string, List<ChannelItem>> Movies, Dictionary<string, ChannelItem> Shows)? libraryIndex;
@@ -726,7 +718,7 @@ public sealed partial class MainForm : Form
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         { if (!lifetime.IsCancellationRequested && inNews) status.Text = "Worldwide news list unavailable • featured channels shown"; }
-        finally { newsLoading = false; if (!IsDisposed && view is "Live TV" or "Favorites") { UpdateShelfHeader(); ApplyFilters(); } }
+        finally { newsLoading = false; if (!IsDisposed && view is "Live TV" or "Favorites") { UpdateShelfHeader(); refreshInPlace = true; try { ApplyFilters(); } finally { refreshInPlace = false; } } }
     }
     // Featured first, then countries alphabetically; opening News selects Featured.
     private void ApplyNewsFilters()
@@ -833,7 +825,7 @@ public sealed partial class MainForm : Form
         if (channel.Kind == "Radio") radio.CountClick(channel.StationId);
         ShowPlaying(channel, false);
         using var media = new Media(vlc, channel.Url, FromType.FromLocation);
-        player.Play(media); player.Volume = volumeSlider.Value;
+        player.Play(media); player.Volume = FullVolume;
     }
     // The player page for something that starts, or comes back from a small window.
     private void ShowPlaying(ChannelItem channel, bool paused)
@@ -918,7 +910,7 @@ public sealed partial class MainForm : Form
         pause.Text = current == null || paused || stopped ? "▶  Play" : "Ⅱ  Pause";
         bool card = paused && current!.Kind is "Movies" or "Series";
         if (card) pauseOverlay.SetPosters(PostersFor(current!)); // better artwork can arrive while it is showing
-        if (card && !pauseOverlay.Visible) pauseOverlay.ShowItem(current!, Math.Max(0, player.Time), Math.Max(0, player.Length));
+        if (card && !pauseOverlay.Visible) pauseOverlay.ShowItem(current!, Math.Max(0, player.Time), Math.Max(0, player.Length), NextEpisode(current!).Next);
         else if (card) pauseOverlay.SetPosition(Math.Max(0, player.Time), Math.Max(0, player.Length)); // moved along the timeline
         if (card != pauseOverlay.Visible)
         {
@@ -994,17 +986,19 @@ public sealed partial class MainForm : Form
         }
         if (finished.Kind != "Series" || finished.Episodes.Count > 0) return;
         var (show, next) = NextEpisode(finished);
-        if (next != null)
-        {
-            StartPlayback(next, 0);
-            status.Text = next.SeasonNumber.HasValue && next.EpisodeNumber.HasValue ? $"▶  Up next: S{next.SeasonNumber} E{next.EpisodeNumber}" : "▶  Up next: " + next.Name;
-            return;
-        }
+        if (next != null) { PlayNext(next); return; }
         ShowLibrary();
         if (show == null) return;
         if (seriesBrowser.Visible && seriesBrowser.Current is { } open && SeriesCatalog.Key(open) == SeriesCatalog.Key(show)) seriesBrowser.ShowOverview();
         else { detailsHistory.Clear(); currentDetails = null; OpenDetails(new DetailsPage(seriesBrowser, show, null), reload: true); }
     }
+    private void PlayNext(ChannelItem next)
+    {
+        StartPlayback(next, 0);
+        status.Text = next.SeasonNumber.HasValue && next.EpisodeNumber.HasValue ? $"▶  Up next: S{next.SeasonNumber} E{next.EpisodeNumber}" : "▶  Up next: " + next.Name;
+    }
+    // The pause screen's button (or N): on to the next episode without finishing this one, whose place is kept.
+    private void SkipToNextEpisode() { if (current != null && wantPaused && NextEpisode(current).Next is { } next) PlayNext(next); }
     private (ChannelItem? Show, ChannelItem? Next) NextEpisode(ChannelItem episode)
     {
         if (episode.Kind != "Series" || episode.Episodes.Count > 0) return (null, null);
@@ -1123,7 +1117,7 @@ public sealed partial class MainForm : Form
         if (at != lastCursor) { lastCursor = at; lastCursorMove = DateTime.Now; }
         var surface = video.Visible ? (Control)video : radioArt;
         bool overVideo = playback.Visible && surface.Visible && surface.RectangleToScreen(surface.ClientRectangle).Contains(at);
-        bool hide = (immersive || fullscreen) && overVideo && !wantPaused && !tracksMenu.Visible && ActiveForm == this && DateTime.Now - lastCursorMove > TimeSpan.FromSeconds(2);
+        bool hide = immersive && overVideo && !wantPaused && !tracksMenu.Visible && ActiveForm == this && DateTime.Now - lastCursorMove > TimeSpan.FromSeconds(2);
         if (hide == cursorHidden) return;
         cursorHidden = hide;
         if (hide) Cursor.Hide(); else Cursor.Show();
@@ -1277,20 +1271,11 @@ public sealed partial class MainForm : Form
         try { Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!); File.WriteAllText(settingsPath, System.Text.Json.JsonSerializer.Serialize(settings)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status.Text = "Unable to save preferences"; }
     }
-    private void SetFullscreen()
-    {
-        if (current == null) return;
-        SuspendLayout(); fullscreen = !fullscreen;
-        if (fullscreen) { priorState = WindowState; library.Visible = false; playback.Visible = true; WindowState = FormWindowState.Maximized; }
-        else WindowState = priorState;
-        ResumeLayout(true); ApplyResponsiveLayout();
-    }
     private void ToggleMaximize()
     {
         WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
     }
 
-    // Fullscreen is separate from the expanded player, so Escape restores the exact view.
     private void ToggleImmersive()
     {
         if (current == null) return;
@@ -1302,7 +1287,6 @@ public sealed partial class MainForm : Form
             immersiveRestoreBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             immersiveRestoreTopMost = TopMost;
             immersiveMinimumSize = MinimumSize;
-            restoreGuide = guide.Visible;
             immersive = true;
             MinimumSize = Size.Empty;
             WindowState = FormWindowState.Normal;
@@ -1321,7 +1305,6 @@ public sealed partial class MainForm : Form
         }
         playerHeader.Visible = !immersive;
         SyncPauseState(); // full screen hides the controls unless paused
-        guide.Visible = !immersive && restoreGuide;
         playback.ResumeLayout(true); ResumeLayout(true);
         ApplyResponsiveLayout();
         video.Focus(); RaisePips();
@@ -1341,8 +1324,8 @@ public sealed partial class MainForm : Form
             if (Padding.All != border) Padding = new Padding(border);
             bool narrow = ClientSize.Width < S(1000);
             bool compactPlayer = playback.Visible && (ClientSize.Width < S(1000) || ClientSize.Height < S(640));
-            chrome.Visible = !immersive && !fullscreen;
-            sidebar.Visible = !immersive && !fullscreen && !compactPlayer;
+            chrome.Visible = !immersive;
+            sidebar.Visible = !immersive && !compactPlayer;
             // Narrow library: icon-only sidebar.
             int sidebarWidth = S(narrow ? 72 : 176);
             if (sidebar.Width != sidebarWidth)
@@ -1360,12 +1343,8 @@ public sealed partial class MainForm : Form
             playback.Padding = immersive ? Padding.Empty : new Padding(S(compactPlayer ? 4 : 8));
             playerHeader.Height = S(compactPlayer ? 44 : 48);
             playerControls.Padding = new Padding(S(12), S(6), S(8), S(4));
-            foreach (var c in compactPlayerHidden) c.Visible = !compactPlayer;
             popOut.Text = compactPlayer ? "⧉" : "⧉  Pop out"; popOut.Width = S(compactPlayer ? 40 : 112);
             popOut.Visible = ClientSize.Width >= S(530); // the smallest window keeps its controls on two rows; P still works
-            // Full screen shows the controls only while paused: the timeline and the way out, not Guide or Expand.
-            guideButton.Visible = expandButton.Visible = !compactPlayer && !immersive;
-            if (compactPlayer && guide.Visible) guide.Visible = false;
         }
         finally { ResumeLayout(true); applyingLayout = false; }
         SyncYouTube();
@@ -1413,7 +1392,6 @@ public sealed partial class MainForm : Form
             if (activeGame != null && gameView.Visible) { ShowGamesMenu(); return true; }
             if (inNews && library.Visible && grid.Visible && !playback.Visible) { ExitNews(); return true; }
             if (immersive) { ToggleImmersive(); return true; }
-            if (fullscreen) { SetFullscreen(); return true; }
             if (library.Visible && (seriesBrowser.Visible || movieBrowser.Visible || personBrowser.Visible)) { DetailsBack(); return true; }
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -1470,7 +1448,7 @@ public sealed partial class MainForm : Form
     }
     private void SaveWindowPlacement()
     {
-        var state = immersive ? immersiveRestoreState : fullscreen ? priorState : WindowState;
+        var state = immersive ? immersiveRestoreState : WindowState;
         var bounds = immersive ? immersiveRestoreBounds : WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         if (bounds.Width < MinimumSize.Width || bounds.Height < MinimumSize.Height) return;
         settings.WindowBounds = new[] { bounds.X, bounds.Y, bounds.Width, bounds.Height };

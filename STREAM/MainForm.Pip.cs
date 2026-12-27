@@ -35,7 +35,7 @@ public sealed partial class MainForm
         if (at == null && pips.Count >= MostPips) { status.Text = $"{MostPips} are popped out already. Close one first."; return; }
         CaptureProgress();
         if (immersive) ToggleImmersive();
-        var pip = new PipWindow(current, player, video, volumeSlider.Value, wantPaused)
+        var pip = new PipWindow(current, player, video, FullVolume, wantPaused)
         {
             PendingResume = pendingResume, ResumeDeadline = resumeDeadline, NextSave = DateTime.UtcNow.AddSeconds(10),
             TracksUntil = DateTime.UtcNow.AddSeconds(player.Time > 15_000 ? 0 : 15),
@@ -74,7 +74,7 @@ public sealed partial class MainForm
         pip.Release();
         int place = playback.Controls.GetChildIndex(video);
         playback.Controls.Add(pip.Video); playback.Controls.SetChildIndex(pip.Video, place); playback.Controls.Remove(oldVideo);
-        video = pip.Video; player = pip.Player; player.Volume = volumeSlider.Value;
+        video = pip.Video; player = pip.Player; player.Volume = FullVolume;
         // The idle player goes once VLC has finished with it.
         stopping.ContinueWith(_ => PostToUi(() => { oldVideo.MediaPlayer = null; oldVideo.Dispose(); oldPlayer.Dispose(); }), TaskScheduler.Default);
         endedRecorded = pip.Kept.EndedRecorded; pendingResume = pip.PendingResume; resumeDeadline = pip.ResumeDeadline; nextHistorySave = DateTime.UtcNow.AddSeconds(10);

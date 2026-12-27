@@ -3,7 +3,7 @@ using System.Drawing.Drawing2D;
 namespace STREAM;
 
 // Shown in place of the picture while a film or episode is paused: the poster over a blurred copy of itself, the
-// title, season and episode, and how far in it is. A click resumes.
+// title, season and episode, how far in it is and, when there is one, a button for the next episode. A click elsewhere resumes.
 internal sealed class PauseOverlay : BufferedPanel
 {
     private readonly ArtworkCache images = new(420, 630, 8, 8 * 1024 * 1024);
@@ -11,6 +11,15 @@ internal sealed class PauseOverlay : BufferedPanel
     private string posterUrl = ""; // the one being shown
     private string title = "", episodeLine = "", episodeTitle = "";
     private long positionMs, durationMs;
+    private string nextText = "";
+    private Rectangle nextBounds;
+    private bool nextHot, nextPicked;
+    /// <summary>Whether there is a next episode to go to.</summary>
+    public bool HasNext => nextText.Length > 0;
+    /// <summary>Chosen with a controller: Ⓐ then goes to the next episode instead of resuming.</summary>
+    [System.ComponentModel.DefaultValue(false)]
+    public bool NextPicked { get => nextPicked; set { value &= HasNext; if (nextPicked != value) { nextPicked = value; Invalidate(); } } }
+    public bool IsNextAt(Point p) => HasNext && nextBounds.Contains(p);
     private Bitmap? backdrop;
     private (string Url, Bitmap Image, Size Size, int Theme)? backdropKey;
 
@@ -34,8 +43,10 @@ internal sealed class PauseOverlay : BufferedPanel
         return first;
     }
     /// <summary>What to show for the paused item (its artwork is given to <see cref="SetPosters"/>).</summary>
-    public void ShowItem(ChannelItem item, long position, long duration)
+    public void ShowItem(ChannelItem item, long position, long duration, ChannelItem? next = null)
     {
+        nextText = next == null ? "" : next.SeasonNumber.HasValue && next.EpisodeNumber.HasValue ? $"▶▶   Next episode   ·   S{next.SeasonNumber} E{next.EpisodeNumber}" : "▶▶   Next episode";
+        nextHot = nextPicked = false; nextBounds = Rectangle.Empty;
         images.RetryFailed(); positionMs = position; durationMs = duration;
         if (item.Kind == "Series")
         {
@@ -53,6 +64,10 @@ internal sealed class PauseOverlay : BufferedPanel
         Invalidate();
     }
     public void SetPosition(long position, long duration) { if (position == positionMs && duration == durationMs) return; positionMs = position; durationMs = duration; Invalidate(); }
+
+    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); SetHot(IsNextAt(e.Location)); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHot(false); }
+    private void SetHot(bool hot) { if (nextHot != hot) { nextHot = hot; Invalidate(nextBounds); } }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -90,7 +105,8 @@ internal sealed class PauseOverlay : BufferedPanel
         int lineH = episodeLine.Length > 0 ? LineHeight(lineFont) + (int)(4 * s) : 0;
         int epH = episodeTitle.Length > 0 ? LineHeight(smallFont) + (int)(2 * s) : 0;
         int barBlock = (int)(46 * s), hintH = LineHeight(smallFont);
-        int textH = LineHeight(label) + (int)(10 * s) + titleH + (int)(8 * s) + lineH + epH + barBlock + hintH;
+        int nextH = HasNext ? LineHeight(smallFont) + (int)(18 * s) : 0, nextBlock = HasNext ? nextH + (int)(16 * s) : 0;
+        int textH = LineHeight(label) + (int)(10 * s) + titleH + (int)(8 * s) + lineH + epH + barBlock + nextBlock + hintH;
 
         int blockW = stacked ? textW : posterW + gap + textW, blockH = stacked ? posterH + (int)(20 * s) + textH : Math.Max(posterH, textH);
         int x0 = (w - blockW) / 2, y0 = (h - blockH) / 2;
@@ -141,6 +157,20 @@ internal sealed class PauseOverlay : BufferedPanel
             TextRenderer.DrawText(g, times, smallFont, new Rectangle(tx, ty + barH + (int)(6 * s), textW, LineHeight(smallFont)), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
         ty += barBlock - (int)(14 * s) + (int)(8 * s);
+        if (HasNext)
+        {
+            int nextW = Math.Min(textW, TextRenderer.MeasureText(g, nextText, smallFont).Width + (int)(32 * s));
+            nextBounds = new Rectangle(tx, ty + (int)(4 * s), nextW, nextH);
+            bool lit = nextHot || nextPicked;
+            using (var path = Theme.Round(nextBounds, 10 * s))
+            {
+                using (var fill = new SolidBrush(lit ? Theme.Accent : Color.FromArgb(48, Theme.Accent))) g.FillPath(fill, path);
+                using var edge = new Pen(Theme.Accent, Math.Max(1f, k)); g.DrawPath(edge, path);
+            }
+            var ink = !lit ? Theme.Text : Theme.Accent.GetBrightness() > 0.45f ? Color.FromArgb(16, 18, 26) : Color.White;
+            TextRenderer.DrawText(g, nextText, smallFont, nextBounds, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            ty += nextBlock;
+        }
         TextRenderer.DrawText(g, "Space or click to resume", smallFont, new Rectangle(tx, ty, textW, LineHeight(smallFont)), Color.FromArgb(170, Theme.Muted), TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 

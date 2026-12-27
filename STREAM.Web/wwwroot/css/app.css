@@ -158,8 +158,6 @@ h1 { font-size: 28px; font-weight: 400; margin: 0; white-space: nowrap; }
 .radio-eq i:nth-child(2) { animation-delay: -.3s } .radio-eq i:nth-child(3) { animation-delay: -.6s } .radio-eq i:nth-child(4) { animation-delay: -.15s } .radio-eq i:nth-child(5) { animation-delay: -.45s }
 .paused .radio-eq i { animation-play-state: paused; }
 @keyframes eq { 0%, 100% { height: 6px } 50% { height: 34px } }
-#guide { width: 260px; background: var(--surface); border-radius: 10px; padding: 16px; font-size: 14px; line-height: 1.5; }
-#guide h3 { margin: 0 0 14px; font-size: 13px; letter-spacing: .06em; color: var(--muted); }
 #player-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--surface); border-radius: 12px; padding: 6px 10px; flex: none; }
 #player-controls { position: relative; }
 #tracks-menu { position: absolute; right: 10px; bottom: calc(100% + 8px); z-index: 30; width: min(300px, calc(100vw - 40px)); max-height: 60vh; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 6px; box-shadow: 0 18px 40px rgba(0,0,0,.45); }
@@ -172,12 +170,10 @@ h1 { font-size: 28px; font-weight: 400; margin: 0; white-space: nowrap; }
 .btn.skip { width: 38px; padding: 0; flex: none; }
 .btn.skip svg { width: 26px; height: 26px; }
 #timing { min-width: 125px; font-size: 13px; }
-.vol-label { font-size: 12px; }
-#volume { width: 95px; }
 input[type=range] { accent-color: var(--accent); height: 30px; cursor: pointer; }
 input[type=range]:disabled { opacity: .4; cursor: default; }
 
-/* Expand: the player keeps its header and controls but hides the library chrome. */
+/* Expanded (⋯ on a controller, which can't switch a page to full screen): the player keeps its header and controls but hides the library chrome. */
 body.expanded #app { grid-template-columns: 1fr; grid-template-rows: 1fr; grid-template-areas: "main"; }
 body.expanded #chrome, body.expanded #sidebar { display: none; }
 #stage:fullscreen { border-radius: 0; }
@@ -203,17 +199,20 @@ body.expanded #chrome, body.expanded #sidebar { display: none; }
 .pause-progress { width: min(420px, 100%); height: 5px; border-radius: 3px; background: rgba(255,255,255,.2); margin-top: 20px; overflow: hidden; }
 .pause-progress i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 .pause-time { color: var(--muted); font-size: 14px; margin-top: 8px; }
+.pause-next { display: block; max-width: 100%; margin-top: 16px; padding: 10px 18px; border: 1px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
+.pause-next[hidden] { display: none; }
+.pause-next:hover, .pause-next:focus { background: var(--accent); color: var(--bg); outline: none; }
 .pause-hint { color: var(--muted); opacity: .8; font-size: 14px; margin-top: 14px; }
 @media (max-width: 620px), (max-height: 420px) {
   .pause-content { flex-direction: column; text-align: center; gap: 14px; }
   .pause-poster { height: 38%; }
-  .pause-progress { margin-inline: auto; }
+  .pause-progress, .pause-next { margin-inline: auto; }
 }
 
 /* Full screen is the whole player: just the picture, until paused, when the controls float over the bottom with the
    timeline and the way out of full screen. */
 #playback:fullscreen { padding: 0; background: #000; position: relative; }
-#playback:fullscreen #player-header, #playback:fullscreen #guide, #playback:fullscreen #guide-button, #playback:fullscreen #expand-button { display: none; }
+#playback:fullscreen #player-header { display: none; }
 #playback:fullscreen #player-body { margin: 0; }
 #playback:fullscreen #stage { border-radius: 0; }
 #playback:fullscreen #player-controls { position: absolute; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(1100px, calc(100% - 48px)); z-index: 5; padding: 8px 12px; background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: blur(12px); box-shadow: 0 16px 40px rgba(0,0,0,.5); }
@@ -314,7 +313,7 @@ body.expanded #chrome, body.expanded #sidebar { display: none; }
 @media (max-width: 620px) { #status { display: none; } }
 body.compact-player #app { grid-template-columns: 1fr; grid-template-rows: var(--chrome-h) 1fr; grid-template-areas: "chrome" "main"; }
 body.compact-player #sidebar { display: none; }
-body.compact-player .compact-hide, body.compact-player #guide { display: none !important; }
+body.compact-player .compact-hide { display: none !important; }
 body.compact-player #playback { padding: 4px; }
 
 /* ---- Touch and phones ------------------------------------------------------------------------------- */
