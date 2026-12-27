@@ -428,18 +428,18 @@ internal sealed class ChannelGrid : Control, IArrowNavigable
         DoubleBuffered = true; BackColor = Theme.Background; TabStop = true;
         SetStyle(ControlStyles.ResizeRedraw, true);
         Controls.Add(scroll); Controls.Add(rail); rail.BringToFront(); // the rail docks inside the scroll bar
-        scroll.ValueChanged += () => { hover = -1; UpdateCurrentLetter(); Invalidate(); };
+        scroll.ValueChanged += () => { hover = -1; if (!placing) anchor = (scroll.Value/Math.Max(1, RowHeight)*Columns, scroll.Value%Math.Max(1, RowHeight)/(double)Math.Max(1, RowHeight)); UpdateCurrentLetter(); Invalidate(); };
         scroll.WheelMoved += ScrollWheel;
         rail.WheelMoved += ScrollWheel;
         rail.LetterChosen += JumpToLetter;
-        Resize += (_, _) => UpdateExtent();
+        Resize += (_, _) => KeepPlace();
         artwork.Changed += () => { if (!IsDisposed) Invalidate(); };
         animation.Tick += (_, _) => { hoverExpansion = Math.Min(2, hoverExpansion + 0.25f); Invalidate(); if (hoverExpansion >= 2) animation.Stop(); };
     }
     // Poster mode (Movies/Series) uses tall 2:3 artwork; otherwise cards use 16:9 artwork for channel logos.
     [System.ComponentModel.Browsable(false)]
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-    public bool PosterMode { get => posterMode; set { if (posterMode == value) return; posterMode = value; scroll.SetValue(0); UpdateExtent(); } }
+    public bool PosterMode { get => posterMode; set { if (posterMode == value) return; posterMode = value; scroll.SetValue(0); anchor = default; UpdateExtent(); } }
     internal const string DefaultEmptyMessage = "Nothing here yet. Load a playlist in Settings, or adjust your filters.";
     private string emptyMessage = DefaultEmptyMessage;
     [System.ComponentModel.Browsable(false)]
@@ -463,10 +463,20 @@ internal sealed class ChannelGrid : Control, IArrowNavigable
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Alphabetical { get => alphabetical; set => alphabetical = value; }
     public void SetItems(IEnumerable<ChannelItem> source)
-    { items = source.ToList(); selected = -1; hover = -1; scroll.SetValue(0); UpdateExtent(); UpdateCurrentLetter(); }
-    /// <summary>Replaces the cards but keeps the scroll position (used when more channels arrive in the background).</summary>
+    { items = source.ToList(); selected = -1; hover = -1; scroll.SetValue(0); anchor = default; UpdateExtent(); UpdateCurrentLetter(); }
+    /// <summary>Replaces the cards but keeps the scroll position (coming back from the player, or when more channels arrive in the background).</summary>
     public void RefreshItems(IEnumerable<ChannelItem> source)
-    { int at = scroll.Value; items = source.ToList(); selected = Math.Min(selected, items.Count-1); hover = -1; UpdateExtent(); scroll.SetValue(at); UpdateCurrentLetter(); Invalidate(); }
+    { items = source.ToList(); selected = Math.Min(selected, items.Count-1); hover = -1; KeepPlace(); UpdateCurrentLetter(); Invalidate(); }
+    // The card at the top of the view, and how far its row is scrolled past. Another window size (full screen, say) has
+    // other columns, so the place is kept by card; only scrolling changes it.
+    private (int Index, double Part) anchor;
+    private bool placing;
+    private void KeepPlace()
+    {
+        placing = true;
+        try { UpdateExtent(); scroll.SetValue(anchor.Index/Columns*RowHeight + (int)Math.Round(anchor.Part*RowHeight)); }
+        finally { placing = false; }
+    }
     private void UpdateExtent()
     {
         // The rail needs room for its 27 letters and only helps when the list scrolls.

@@ -20,12 +20,15 @@ export class CardGrid {
     this.empty = document.createElement("div"); this.empty.className = "grid-empty"; this.empty.hidden = true; element.append(this.empty);
     this.nodes = new Map(); this.layoutKey = "";
     this.buildRail();
-    element.addEventListener("scroll", () => this.schedule());
-    new ResizeObserver(() => { this.layoutKey = ""; this.schedule(); }).observe(element);
+    // The card at the top of the view, and how far its row is scrolled past. Hiding the list, or another width, loses the
+    // browser's own scroll position, so the place is kept by card; only scrolling changes it.
+    this.anchor = { index: 0, part: 0 }; this.width = 0; this.placedAt = null; this.replace = false;
+    element.addEventListener("scroll", () => { this.remember(); this.schedule(); });
+    new ResizeObserver(() => { if (!element.clientWidth) { this.width = 0; return; } if (element.clientWidth !== this.width) this.replace = true; this.layoutKey = ""; this.schedule(); }).observe(element);
     element.addEventListener("click", (e) => {
       if (this.suppressClick) { this.suppressClick = false; return; } // the click that ends a long press
       const i = this.indexOf(e.target); if (i < 0) return;
-      this.select(i, false);
+      this.select(i, false); this.remember();
       if (e.target.closest(".star")) this.onFavorite(this.items[i]); else this.onPlay(this.items[i]);
     });
     element.addEventListener("contextmenu", (e) => {
@@ -56,7 +59,7 @@ export class CardGrid {
 
   setItems(items, keepScroll = false) {
     this.items = [...items];
-    if (!keepScroll) { this.el.scrollTop = 0; this.selected = 0; }
+    if (keepScroll) this.replace = true; else { this.el.scrollTop = 0; this.selected = 0; this.anchor = { index: 0, part: 0 }; this.placedAt = null; this.replace = this.replace || !this.el.clientWidth; }
     this.selected = Math.min(this.selected, Math.max(0, this.items.length - 1));
     this.indexLetters();
     this.clearNodes(); this.layoutKey = ""; this.render();
@@ -65,6 +68,14 @@ export class CardGrid {
   refresh() { this.clearNodes(); this.render(); }
   clearNodes() { for (const n of this.nodes.values()) n.remove(); this.nodes.clear(); }
   schedule() { if (!this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; this.render(); }); }
+
+  /** Notes the place in the list, unless it is hidden, being laid out, or was put there by render(). */
+  remember() {
+    const at = this.el.scrollTop, m = this.m;
+    if (!m || this.replace || this.el.clientWidth !== this.width || (this.placedAt != null && Math.abs(at - this.placedAt) < 1)) return;
+    const row = Math.floor(at / m.rowH);
+    this.anchor = { index: row * m.columns, part: at / m.rowH - row }; this.placedAt = null;
+  }
 
   metrics() {
     // The list is padded so the cards at its edges have room for their outline (see .grid in app.css).
@@ -80,12 +91,17 @@ export class CardGrid {
   }
 
   render() {
-    const m = this.metrics(); this.m = m;
+    if (!this.el.clientWidth) return; // hidden: laid out when it is shown again
+    const m = this.metrics(); this.m = m; this.width = this.el.clientWidth;
     const rows = Math.ceil(this.items.length / m.columns);
     this.inner.style.height = Math.max(0, rows * m.rowH - m.gap + 4) + "px";
     const key = `${m.columns}:${m.cardW.toFixed(1)}:${this.posterMode}`;
     if (key !== this.layoutKey) { this.layoutKey = key; this.clearNodes(); }
     this.empty.hidden = this.items.length > 0; this.empty.textContent = this.emptyMessage;
+    if (this.replace) {
+      this.replace = false;
+      this.el.scrollTop = (Math.floor(this.anchor.index / m.columns) + this.anchor.part) * m.rowH; this.placedAt = this.el.scrollTop;
+    }
     const top = this.el.scrollTop, height = this.el.clientHeight;
     const first = Math.max(0, Math.floor(top / m.rowH) - 1), last = Math.min(rows - 1, Math.ceil((top + height) / m.rowH) + 1);
     const wanted = new Set();
@@ -141,6 +157,7 @@ export class CardGrid {
       const row = Math.floor(i / this.m.columns), y = row * this.m.rowH;
       if (y < this.el.scrollTop) this.el.scrollTop = y;
       else if (y + this.m.cardH > this.el.scrollTop + this.el.clientHeight) this.el.scrollTop = y + this.m.cardH - this.el.clientHeight + 4;
+      this.remember();
     }
   }
 

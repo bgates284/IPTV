@@ -24,7 +24,6 @@ export function loadSettings() {
     themeName: s.themeName || "Midnight",
     customThemes: Array.isArray(s.customThemes) ? s.customThemes : [],
     favorites: new Set(Array.isArray(s.favorites) ? s.favorites : []),
-    volume: Number.isFinite(s.volume) ? s.volume : 80,
     // Radio visuals style (see visualizer.js): "off" until chosen.
     visuals: ["off", "psychedelic", "spectrum", "oscilloscope", "rings"].includes(s.visuals) ? s.visuals : "off",
     // Live TV language filter; empty for all languages.
