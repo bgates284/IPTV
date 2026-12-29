@@ -3,7 +3,7 @@
 // Series also have an episode table filtered by season. A wide banner image, when there is one, lies across the
 // top and fades behind the poster and title. Cast cards open the actor's page (PersonBrowser): their roles,
 // newest first, with the titles that are in the playlist marked and opening their own page.
-import { formatTime, initials, isExactMovieMatch, movieLookup, normalize, resolveSeries, resumeTarget, seasonLabel, firstEpisode } from "./catalog.js";
+import { formatTime, initials, movieLookup, resolveSeries, resumeTarget, seasonLabel, firstEpisode } from "./catalog.js";
 import { Picker } from "./grid.js";
 import { imageUrl } from "./net.js";
 import * as meta from "./metadata.js";
@@ -20,8 +20,8 @@ function airDate(text) {
 }
 
 export class Details {
-  constructor(root, { history, settings, onBack, onPlay, onResume, onFavorite, onPerson, onOpen, findInLibrary }) {
-    Object.assign(this, { root, history, settings, onBack, onPlay, onResume, onFavorite, onPerson, onOpen, findInLibrary });
+  constructor(root, { history, settings, onBack, onPlay, onResume, onFavorite, onPerson, onOpen, onTrailer, findInLibrary }) {
+    Object.assign(this, { root, history, settings, onBack, onPlay, onResume, onFavorite, onPerson, onOpen, onTrailer, findInLibrary });
     this.server = false; this.version = 0; this.item = null; this.mode = null;
   }
   get visible() { return !this.root.hidden; }
@@ -121,10 +121,17 @@ export class Details {
     this.favorite = button("", () => { this.onFavorite(this.item); this.refreshFavorite(); });
     this.resume = button("▶  Resume", () => { const t = resumeTarget(this.item, this.history.get(this.item)); if (t.item) this.onResume(t.item, t.position); });
     this.watch = button("▶  Watch movie", () => this.onPlay(this.item));
-    this.actions.append(this.favorite, this.resume, this.watch);
+    const named = movieLookup(movie.name); this.film = { title: named.title || movie.name, year: named.year };
+    this.trailer = button("▷  Trailer", () => this.playTrailer());
+    this.actions.append(this.favorite, this.trailer, this.resume, this.watch);
     this.title.textContent = movie.name; this.setPoster(movie.artworkUrl, "MOVIE"); this.setFacts([]); this.showCast([]);
     this.description.textContent = "Loading description…";
     this.refreshFavorite(); this.refreshProgress(); this.loadMovie(false);
+  }
+  async playTrailer() {
+    const b = this.trailer; b.disabled = true; b.textContent = "Finding trailer…";
+    const found = await this.onTrailer(this.item, this.film, () => this.trailer === b && this.visible); // false: there is none
+    b.disabled = found === false; b.textContent = found === false ? "No trailer found" : "▷  Trailer";
   }
   async loadMovie(force) {
     this.cancel(); const version = this.version, signal = this.abort.signal, movie = this.item;
@@ -142,8 +149,14 @@ export class Details {
       if (version !== this.version) return;
       const labels = this.movieMatches.map((m) => `${m.name} (${m.year}) · ${m.imdbId}`);
       this.matchPicker.setChoices(labels, "Choose movie match"); this.matchPicker.el.hidden = !labels.length;
-      const exact = this.movieMatches.filter((m) => isExactMovieMatch(movie.name, m));
-      if (exact.length === 1) { meta.rememberMovie(movie, exact[0].imdbId); this.matchPicker.selectChoice(labels[this.movieMatches.indexOf(exact[0])]); await this.movieDetails(exact[0].imdbId, version, signal); }
+      const show = async (imdbId, note) => {
+        this.matchPicker.selectChoice(labels[this.movieMatches.findIndex((m) => m.imdbId === imdbId)] ?? "");
+        await this.movieDetails(imdbId, version, signal); if (version === this.version) this.status.textContent = note;
+      };
+      if (id) return await show(id, "Choose another match above if this one isn't right."); // Match movie: keep the earlier choice until another is picked
+      const pick = await meta.chooseMatch(movie.name, this.movieMatches, (m) => meta.omdbMovieDetails(m.imdbId, signal), signal);
+      if (version !== this.version) return;
+      if (pick.best) { if (pick.sure) meta.rememberMovie(movie, pick.best.imdbId); await show(pick.best.imdbId, meta.matchNote(pick)); }
       else {
         this.status.textContent = labels.length ? "Choose the matching movie above. Watch and Favorites are available." : "No movie match found. Watch and Favorites are available.";
         this.description.textContent = labels.length ? "Select the matching movie above to see its description, cast, rating, and other details." : "No movie description was found. You can still watch this movie or add it to Favorites.";
@@ -163,6 +176,7 @@ export class Details {
   async movieDetails(id, version, signal) {
     const r = await meta.omdbMovieDetails(id, signal);
     if (version !== this.version) return;
+    this.film = { title: r.name, year: (r.year ?? "").slice(0, 4) };
     this.title.textContent = r.name + (r.year ? ` (${r.year})` : "");
     this.description.textContent = r.description || "No description available.";
     const f = (l) => meta.fact(r.facts, l), rating = f("IMDb rating");
@@ -209,8 +223,17 @@ export class Details {
       if (version !== this.version) return;
       this.seriesMatches = found;
       this.matchPicker.setChoices(found.map(meta.matchLabel), "Choose metadata match"); this.matchPicker.el.hidden = !found.length;
-      const exact = found.filter((m) => normalize(m.name) === normalize(series.name));
-      if (exact.length === 1) { meta.rememberSeries(series, exact[0]); this.matchPicker.selectChoice(meta.matchLabel(exact[0])); await this.seriesDetails(exact[0], version, signal); }
+      const show = async (match, note) => {
+        this.matchPicker.selectChoice(meta.matchLabel(match)); await this.seriesDetails(match, version, signal);
+        if (version === this.version) this.status.textContent = [this.warning, note].filter(Boolean).join(" ");
+      };
+      // Match show: keep the earlier choice until another is picked.
+      const kept = found.find((m) => m.provider === "OMDb" ? m.imdbId === meta.rememberedOmdbSeries(series) : m.id === meta.rememberedTvmaze(series));
+      if (kept) return await show(kept, "Choose another match above if this one isn't right.");
+      const lastSeason = Math.max(0, ...series.episodes.map((e) => e.seasonNumber ?? 0).filter((n) => n < 1900));
+      const pick = await meta.chooseMatch(series.name, found, (m) => m.provider === "OMDb" ? meta.omdbSeriesDetails(m.imdbId, signal) : meta.tvmazeDetails(m.id, signal), signal, lastSeason);
+      if (version !== this.version) return;
+      if (pick.best) { if (pick.sure) meta.rememberSeries(series, pick.best); await show(pick.best, meta.matchNote(pick)); }
       else this.noDetails(found.length ? "Choose a metadata match above. Playback is available now." : "No metadata match found. Playlist episodes are available.");
     } catch {
       if (version === this.version && !signal.aborted) this.noDetails("Metadata unavailable. You can still watch playlist episodes.");

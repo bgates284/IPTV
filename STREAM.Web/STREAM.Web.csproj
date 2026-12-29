@@ -10,6 +10,7 @@
   <ItemGroup>
     <!-- The Music section's song search, shared with the desktop app. -->
     <Compile Include="..\STREAM\MusicCatalog.cs" Link="MusicCatalog.cs" />
+    <Compile Include="..\STREAM\TrailerFinder.cs" Link="TrailerFinder.cs" />
     <!-- The list of NES and SNES games on this PC, shared with the desktop app. -->
     <Compile Include="..\STREAM\RomLibrary.cs" Link="RomLibrary.cs" />
   </ItemGroup>

@@ -105,6 +105,7 @@ public sealed partial class MainForm : Form
         new("Headcount", "Lead a squad down a neon city road at night. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", "← →  or mouse  steer   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick steer, Start pause, Ⓑ back   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", () => new WebGameHost("Headcount", "headcount/index.html"), HeadcountTile.Preview),
         new("Rebound", "Neon dodgeball against the Vanguard. Hit them to knock them out, catch their throws to bring a teammate back, block with a ball and charge up a power shot. Win two rounds to take each match.", "WASD or arrows  move   ·   Mouse  aim   ·   Click  throw (hold to power up)   ·   Space or right-click  catch or block   ·   Shift  dodge   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick move, Ⓐ throw (hold), Ⓑ catch, Ⓧ dodge   ·   2 players together: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard arrows, , catch, . throw, / dodge", () => new WebGameHost("Rebound", "rebound/index.html"), ReboundTile.Preview),
         new("Showdown", "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block (time it to parry)   ·   U  Overdrive   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick move, Ⓧ punch, Ⓐ kick, Ⓨ special, R2 Overdrive   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the title screen", () => new WebGameHost("Showdown", "showdown/index.html"), ShowdownTile.Preview),
+        new("Dead Mile", "The highway out of a dead city is two lanes wide: the horde fills one, reinforcements line the other. Grow the squad, break crates for bigger guns, hire specialists and bring down the Colossus at the end of every mile.", "← →  or mouse  steer   ·   ↑  push forward   ·   Space or right-click  airstrike   ·   U  upgrades (start screen)   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick or D-pad steer, up or Ⓐ push, Ⓧ airstrike, Start pause, Ⓑ back   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", () => new WebGameHost("Dead Mile", "dead-mile/index.html"), DeadMileTile.Preview),
     };
     private readonly BufferedPanel gamesPanel = new() { Dock = DockStyle.Fill, Visible = false, BackColor = Theme.Background };
     private readonly GamesMenu gamesMenu = new(GameList(null)) { Dock = DockStyle.Fill };
@@ -359,7 +360,7 @@ public sealed partial class MainForm : Form
         gamesMenu.GameChosen += LaunchGame; gamesMenu.LeftEdgeReached += FocusMenu;
         gamesPanel.Controls.Add(gamesMenu); gamesPanel.Controls.Add(gamesHeader); gamesPanel.Controls.Add(gameView);
         library.Controls.Add(gamesPanel);
-        library.Controls.Add(grid); library.Controls.Add(libraryHeader); library.Controls.Add(seriesBrowser); library.Controls.Add(movieBrowser); library.Controls.Add(personBrowser);
+        library.Controls.Add(grid); library.Controls.Add(libraryHeader); library.Controls.Add(seriesBrowser); library.Controls.Add(movieBrowser); library.Controls.Add(personBrowser); BuildTrailers();
         playerHeader.Controls.Add(Button("‹  Library", 110, () => ShowLibrary()));
         now.SetBounds(130, 0, 600, 48); now.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right; playerHeader.Controls.Add(now);
         var controls = playerControls;
@@ -656,6 +657,7 @@ public sealed partial class MainForm : Form
     }
     private void DetailsBack()
     {
+        if (TrailerOpen) { CloseTrailer(); return; }
         if (detailsHistory.Count > 0) OpenDetails(detailsHistory.Pop(), push: false);
         else { CloseDetailsViews(); if (grid.Visible) grid.Focus(); }
     }
@@ -682,12 +684,14 @@ public sealed partial class MainForm : Form
     }
     private void ShowDetails(Control details)
     {
+        CloseTrailer();
         library.SuspendLayout(); grid.Visible = libraryHeader.Visible = false;
         seriesBrowser.Visible = movieBrowser.Visible = personBrowser.Visible = false;
         details.Visible = true; details.BringToFront(); library.ResumeLayout(true);
     }
     private void CloseDetailsViews()
     {
+        CloseTrailer();
         library.SuspendLayout(); movieBrowser.CancelLoading(); personBrowser.CancelLoading();
         detailsHistory.Clear(); currentDetails = null;
         seriesBrowser.Visible = movieBrowser.Visible = personBrowser.Visible = false;
@@ -830,6 +834,7 @@ public sealed partial class MainForm : Form
     // The player page for something that starts, or comes back from a small window.
     private void ShowPlaying(ChannelItem channel, bool paused)
     {
+        CloseTrailer();
         current = channel; skipTarget = null; now.Text = channel.Name; favorite.Text = channel.Favorite ? "★ Favorited" : "☆ Favorite";
         // Radio has no picture: show the station card where the video would be.
         bool isRadio = channel.Kind == "Radio";
@@ -1364,6 +1369,8 @@ public sealed partial class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.F11 && TrailerOpen) { SetTrailerFullScreen(fullScreenPage != trailer); return true; }
+        if (keyData == Keys.Escape && TrailerOpen && fullScreenPage == trailer) { SetTrailerFullScreen(false); return true; }
         if (keyData == Keys.F11 && current != null)
         {
             ToggleImmersive(); return true;

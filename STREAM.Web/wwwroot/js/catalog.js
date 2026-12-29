@@ -204,10 +204,6 @@ export function movieLookup(title) {
 }
 export const movieKey = (movie) => "movie:" + (movie.isKids ? "kids:" : "general:") + squash(movie.name).toUpperCase();
 export const normalize = (v) => v.replace(/[^\p{L}\p{N}]/gu, "").toUpperCase();
-export function isExactMovieMatch(playlistTitle, match) {
-  const q = movieLookup(playlistTitle);
-  return normalize(q.title) === normalize(match.name) && (!q.year || q.year === match.year);
-}
 
 // ---- Watch history --------------------------------------------------------------------------------------
 export const tracksHistory = (item) => item.kind === "Series" || item.kind === "Movies";

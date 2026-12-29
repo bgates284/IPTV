@@ -24,10 +24,4 @@ internal static class MovieCatalog
         return (year.Success ? clean[..year.Index].Trim() : clean, year.Success ? year.Groups["year"].Value : "");
     }
     internal static string Key(ChannelItem movie) => "movie:"+(movie.IsKids ? "kids:" : "general:")+Regex.Replace(movie.Name.Trim(), @"\s+", " ").ToUpperInvariant();
-    internal static bool IsExactMatch(string playlistTitle, MovieMetadata match)
-    {
-        var query=Lookup(playlistTitle);
-        string Normalize(string value) => Regex.Replace(value,@"[^\p{L}\p{N}]", "").ToUpperInvariant();
-        return Normalize(query.Title)==Normalize(match.Name) && (query.Year.Length==0 || query.Year==match.Year);
-    }
 }

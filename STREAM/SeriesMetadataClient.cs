@@ -45,6 +45,8 @@ internal sealed class SeriesMetadata
     public string Cast { get; set; } = "";
     public List<CastMember> CastMembers { get; set; } = new();
     public List<EpisodeMetadata> Episodes { get; set; } = new();
+    /// <summary>TVmaze's 0 to 100 "weight"; tells a well-known show from its namesakes.</summary>
+    public double Popularity { get; set; }
     public DateTime CachedUtc { get; set; }
     public string MatchLabel => $"{Name} ({Premiered}) · {(ImdbId.Length > 0 ? ImdbId : "#"+Id)}";
 }
@@ -151,6 +153,7 @@ internal sealed class SeriesMetadataClient : IDisposable
     {
         var result = new SeriesMetadata { Id = show.GetProperty("id").GetInt32(), Name = Text(show,"name"), Premiered = Text(show,"premiered"), SourceUrl = Text(show,"url"), Description = Plain(Text(show,"summary")) };
         if (show.TryGetProperty("image", out var image) && image.ValueKind == JsonValueKind.Object) result.Poster = Text(image,"medium") is { Length: > 0 } medium ? medium : Text(image,"original");
+        if (show.TryGetProperty("weight", out var weight) && weight.ValueKind == JsonValueKind.Number) result.Popularity = weight.GetDouble();
         if (show.TryGetProperty("externals",out var externals)) result.ImdbId = Text(externals,"imdb");
         var facts = new List<string>();
         foreach (string field in new[] { "type", "language", "status", "premiered", "ended", "runtime", "averageRuntime", "officialSite" })

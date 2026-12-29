@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Trailer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #cfd3e2; font: 16px "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  #player, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  #note[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<div id="note">Loading the trailer…</div>
+<script>
+// A movie's trailer in YouTube's own embedded player, for both apps: the desktop app shows this page in WebView2
+// (TrailerHost.cs), the web app in its player's frame. ?ids= lists a few videos, best first: one that its owner doesn't
+// let play outside YouTube gives way to the next. The app is told "playing", "paused", "ended", "failed", "back" (Esc)
+// and "fullscreen" (F), and sends "toggle" and "skip".
+const ids = (new URLSearchParams(location.search).get("ids") || "").split(",").filter((id) => /^[\w-]{11}$/.test(id));
+const note = document.getElementById("note"), webview = window.chrome && window.chrome.webview;
+const tell = (type) => { if (webview) webview.postMessage({ type }); else if (parent !== window) parent.postMessage({ type: "trailer-" + type }, location.origin); };
+let player = null, at = 0, started = false, done = false;
+function fail(text) { if (done) return; done = true; note.textContent = text; note.hidden = false; tell("failed"); }
+const loading = setTimeout(() => { if (!started) fail("The trailer isn't loading. Check the connection and try again."); }, 25000);
+window.onYouTubeIframeAPIReady = () => {
+  if (!ids.length) { fail("No trailer was found."); return; }
+  player = new YT.Player("player", {
+    host: "https://www.youtube-nocookie.com", width: "100%", height: "100%", videoId: ids[0],
+    playerVars: { autoplay: 1, playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3, origin: location.origin },
+    events: {
+      onReady: () => { player.playVideo(); window.focus(); },
+      onStateChange: (e) => {
+        if (e.data === 1) { started = true; clearTimeout(loading); tell("playing"); }
+        else if (e.data === 2) tell("paused");
+        else if (e.data === 0 && !done) { done = true; tell("ended"); }
+        if (e.data !== -1) note.hidden = true;
+      },
+      onError: () => { if (++at < ids.length) player.loadVideoById(ids[at]); else fail("This movie's trailer can only be watched on YouTube itself."); },
+    },
+  });
+};
+document.head.append(Object.assign(document.createElement("script"), { src: "https://www.youtube.com/iframe_api", onerror: () => fail("YouTube can't be reached. Check the connection and try again.") }));
+function toggle() { try { if (player.getPlayerState() === 1) player.pauseVideo(); else player.playVideo(); } catch (e) {} }
+function skip(by) { try { player.seekTo(Math.max(0, player.getCurrentTime() + by), true); } catch (e) {} }
+function act(m) { if (m && m.type === "toggle") toggle(); else if (m && m.type === "skip") skip(Number(m.by) || 0); }
+if (webview) webview.addEventListener("message", (e) => act(e.data));
+else window.addEventListener("message", (e) => { if (e.origin === location.origin && e.source === parent) act(e.data); });
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "Escape" || e.key === "BrowserBack") tell("back");
+  else if (e.key === " ") { if (!e.repeat) toggle(); }
+  else if (e.key === "ArrowLeft") skip(-10);
+  else if (e.key === "ArrowRight") skip(10);
+  else if (e.key === "f" || e.key === "F" || e.key === "F11") { if (!e.repeat) tell("fullscreen"); }
+  else return;
+  e.preventDefault();
+});
+// Clicking the picture gives the keyboard to YouTube's player; it comes back here, so Esc and Space keep working.
+window.addEventListener("blur", () => setTimeout(() => { if (document.activeElement && document.activeElement.tagName === "IFRAME") { document.activeElement.blur(); window.focus(); } }, 0));
+</script>
+</body>
+</html>

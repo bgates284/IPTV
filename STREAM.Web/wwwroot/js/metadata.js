@@ -23,10 +23,53 @@ export function rememberSeries(series, meta) {
 }
 export const rememberMovie = (movie, imdbId) => remember("omdb:" + movieKey(movie), imdbId);
 
+// ---- Choosing between results ---------------------------------------------------------------------------
+// When several results come back for a title: the closest name and year first, then, among equally close ones,
+// the one with the most information. (TitleMatch.cs in the desktop app.)
+const COMPARED = 3, SURE_UP_TO = 3;
+const words = (t) => t.replace(/['’‘]/g, "").replace(/[^\p{L}\p{N}&]+/gu, " ").trim().toUpperCase();
+const loose = (w) => w.replace(/\s*&\s*/g, " AND ").replace(/^(?:THE|AN|A) (?=.)/, "").trim();
+const joined = (w) => w.replaceAll(" ", "");
+/** 0 is the same name and year; higher is further off; null is a different title. */
+export function closeness(playlistTitle, name, matchYear) {
+  const wanted = movieLookup(playlistTitle); let year = 0;
+  if (wanted.year) { const off = Math.abs(parseInt(matchYear, 10) - Number(wanted.year)); year = Number.isNaN(off) ? 1 : off === 0 ? 0 : off === 1 ? 1 : 4; }
+  let a = words(wanted.title), b = words(name);
+  if (!a || !b) return null;
+  if (joined(a) === joined(b)) return year;
+  a = loose(a); b = loose(b);
+  if (joined(a) === joined(b)) return 2 + year;
+  return year < 4 && (a.startsWith(b + " ") || b.startsWith(a + " ")) ? 8 + year : null;
+}
+/** How much there is to show for a title. lastSeason: the playlist's highest; a show without that many is unlikely to be the right one. */
+export function information(d, popularity = 0, lastSeason = 0) {
+  const votes = Number((/\(([\d,]+) votes\)/.exec(fact(d.facts, "IMDb rating"))?.[1] ?? "0").replaceAll(",", "")), episodes = d.episodes ?? [];
+  const score = Math.min(d.description.length, 600) / 100 + d.facts.length + (d.poster ? 3 : 0) + Math.min(d.castMembers.length, 10) / 2 + Math.log10(1 + votes) * 3
+    + Math.min(episodes.length, 100) / 20 + popularity / 10;
+  return episodes.length && Math.max(...episodes.map((e) => e.season)) < lastSeason ? score - 30 : score;
+}
+/** The best of `found`: { best, sure, tied }. A pick that isn't sure should not be remembered. details loads a result's page. */
+export async function chooseMatch(title, found, details, signal, lastSeason = 0) {
+  const ranked = found.map((m) => ({ m, close: closeness(title, m.name, m.premiered ?? m.year) })).filter((r) => r.close !== null);
+  if (!ranked.length) return { best: null, sure: false, tied: 0 };
+  const nearest = Math.min(...ranked.map((r) => r.close));
+  const tied = ranked.filter((r) => r.close === nearest).map((r) => r.m).sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0));
+  let best = tied[0], most = -Infinity, sure = nearest <= SURE_UP_TO;
+  if (tied.length > 1) for (const m of tied.slice(0, COMPARED)) {
+    try { const has = information(await details(m), m.popularity, lastSeason); if (has > most) { most = has; best = m; } }
+    catch (e) { if (signal?.aborted) throw e; sure = false; } // compare again next time
+  }
+  return { best, sure, tied: tied.length };
+}
+/** What the page says about a pick, or "" when there was nothing to choose between. */
+export const matchNote = ({ sure, tied }) => tied > 1 ? `${tied} titles match this name. This one has the most information; choose another above if it isn't right.`
+  : sure ? "" : "This is the closest match. Choose another above if it isn't right.";
+
 // ---- TVmaze ---------------------------------------------------------------------------------------------
-export async function tvmazeSearch(title, signal) {
+export async function tvmazeSearch(name, signal) {
+  const { title } = movieLookup(name);
   const results = await fetchJson(TVMAZE + "search/shows?q=" + encodeURIComponent(title), { signal, timeout: 20000 });
-  return results.map((r) => ({ provider: "TVmaze", id: r.show.id, name: r.show.name ?? "", premiered: r.show.premiered ?? "", imdbId: r.show.externals?.imdb ?? "" }));
+  return results.map((r) => ({ provider: "TVmaze", id: r.show.id, name: r.show.name ?? "", premiered: r.show.premiered ?? "", imdbId: r.show.externals?.imdb ?? "", popularity: r.show.weight ?? 0 }));
 }
 export async function tvmazeDetails(id, signal) {
   const key = "tvmaze-show:" + id; const cached = cacheGet(key, WEEK);
@@ -156,7 +199,8 @@ function omdbFacts(json) {
 const castFromText = (text) => clean(text).split(",").map((n) => n.trim()).filter(Boolean).map((name) => ({ name, character: "", photo: "" }));
 
 export async function omdbSearchSeries(title, signal) {
-  const json = await omdb("s=" + encodeURIComponent(title) + "&type=series", signal);
+  const q = movieLookup(title);
+  const json = await omdb("s=" + encodeURIComponent(q.title) + "&type=series" + (q.year ? "&y=" + q.year : ""), signal);
   return (json.Search ?? []).filter((r) => validId(r.imdbID)).map((r) => ({ provider: "OMDb", imdbId: r.imdbID, id: 0, name: r.Title, premiered: r.Year }));
 }
 export async function omdbSeriesDetails(imdbId, signal) {

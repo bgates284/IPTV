@@ -74,6 +74,7 @@ public sealed partial class MainForm
         }
         if (PipPad(playback.Visible && !library.Visible, active == this)) return;
         if (active != this) { DialogPad(pressed, step); return; }
+        if (TrailerOpen) { TrailerPad(pressed, step); return; }
         if (playback.Visible && !library.Visible) WatchingPad(pressed, step);
         else BrowsingPad(pressed, step);
     }

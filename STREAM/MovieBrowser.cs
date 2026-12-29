@@ -10,6 +10,11 @@ internal sealed class MovieBrowser : BufferedPanel
     private WatchHistory? history;
     public event Action<ChannelItem, long>? ResumeRequested;
     private readonly ModernButton favorite = new() { Text="☆  Add to Favorites", Width=190 };
+    private readonly ModernButton trailer = new() { Text=TrailerText, Width=150 };
+    private const string TrailerText="▷  Trailer";
+    private (string Title,string Year) known; // the film as matched, or as the playlist names it
+    /// <summary>The trailer of a movie, by its title and year.</summary>
+    public event Action<ChannelItem,string,string>? TrailerRequested;
     private readonly CategoryPicker matchPicker = new() { Width=310, AccessibleName="Choose matching movie" };
     private ChannelItem? movie;
     private OmdbMetadataClient? client;
@@ -47,8 +52,9 @@ internal sealed class MovieBrowser : BufferedPanel
             if(target.Item!=null) ResumeRequested?.Invoke(target.Item,target.Position);
         };
         favorite.Click+=(_,_)=> { if(movie!=null) { FavoriteRequested?.Invoke(movie); RefreshFavorite(); } };
+        trailer.Click+=(_,_)=> { if(movie!=null) TrailerRequested?.Invoke(movie,known.Title,known.Year); };
         overview.Cast.PersonClicked+=m=>PersonRequested?.Invoke(m);
-        overview.Poster.Text="MOVIE"; overview.AddActions(favorite, resume, watch);
+        overview.Poster.Text="MOVIE"; overview.AddActions(favorite, trailer, resume, watch);
         status.TextChanged+=(_,_)=>status.Visible=status.Text.Length>0;
         Controls.Add(overview); Controls.Add(status); Controls.Add(header);
     }
@@ -57,7 +63,8 @@ internal sealed class MovieBrowser : BufferedPanel
     public void Configure(OmdbMetadataClient metadataClient, WatchHistory? watchHistory=null, SeriesMetadataClient? people=null, TmdbImages? bannerImages=null) { client=metadataClient; history=watchHistory; images=bannerImages; overview.Cast.SetPhotoLookup(people==null ? null : people.PersonPhoto); }
     public void ShowMovie(ChannelItem selected)
     {
-        movie=selected; overview.Title.Text=selected.Name; overview.Poster.ResetUrl(selected.ArtworkUrl); overview.SetBanner(""); overview.ShowCast(Array.Empty<CastMember>()); overview.SetFacts(Array.Empty<string>());
+        movie=selected; var lookup=MovieCatalog.Lookup(selected.Name); known=(lookup.Title.Length>0 ? lookup.Title : selected.Name,lookup.Year); ShowTrailerState(selected);
+        overview.Title.Text=selected.Name; overview.Poster.ResetUrl(selected.ArtworkUrl); overview.SetBanner(""); overview.ShowCast(Array.Empty<CastMember>()); overview.SetFacts(Array.Empty<string>());
         overview.SetDescription("Loading description…"); status.Text="";
         matches.Clear(); matchPicker.Visible=false; RefreshFavorite(); RefreshProgress(); BeginLoad(selected,false);
     }
@@ -75,6 +82,9 @@ internal sealed class MovieBrowser : BufferedPanel
         favorite.Active=movie?.Favorite==true;
         favorite.Text=movie?.Favorite==true ? "★  In Favorites" : "☆  Add to Favorites";
     }
+    /// <summary>What the Trailer button says while a movie's trailer is looked up, or when there is none.</summary>
+    public void ShowTrailerState(ChannelItem of,string? text=null,bool enabled=true) { if(movie!=of) return; trailer.Text=text ?? TrailerText; trailer.Enabled=enabled; }
+    public void FocusTrailer() { if(trailer.CanSelect) trailer.Focus(); }
     public void CancelLoading() { version++; request?.Cancel(); }
     private void BeginLoad(ChannelItem selected,bool force)
     {
@@ -96,9 +106,19 @@ internal sealed class MovieBrowser : BufferedPanel
             if(id.Length>0 && !force) { await LoadDetails(id,token,current); return; }
             var found=await client.SearchMovies(selected.Name,token); token.ThrowIfCancellationRequested(); if(current!=version) return;
             matches=found; matchPicker.SetChoices(matches.Select(m=>m.MatchLabel),"Choose movie match"); matchPicker.Visible=matches.Count>0;
-            var exact=matches.Where(m=>MovieCatalog.IsExactMatch(selected.Name,m)).ToList();
-            if(exact.Count==1)
-            { client.RememberMovie(selected,exact[0].ImdbId); matchPicker.SelectChoice(exact[0].MatchLabel); await LoadDetails(exact[0].ImdbId,token,current); }
+            if(id.Length>0) // Match movie: keep what was chosen before until another one is picked
+            {
+                if(matches.FirstOrDefault(m=>m.ImdbId==id) is { } kept) matchPicker.SelectChoice(kept.MatchLabel);
+                await LoadDetails(id,token,current); if(current==version && status.Text.Length==0) status.Text="Choose another match above if this one isn't right."; return;
+            }
+            var pick=await TitleMatch.Choose(matches,m=>TitleMatch.Closeness(selected.Name,m.Name,m.Year),_=>0,async m=>TitleMatch.Information(await client.MovieDetails(m.ImdbId,token)),token);
+            if(current!=version) return;
+            if(pick.Best!=null)
+            {
+                if(pick.Sure) client.RememberMovie(selected,pick.Best.ImdbId);
+                matchPicker.SelectChoice(pick.Best.MatchLabel); await LoadDetails(pick.Best.ImdbId,token,current);
+                if(current==version && status.Text.Length==0) status.Text=TitleMatch.Note(pick);
+            }
             else
             {
                 status.Text=matches.Count>0 ? "Choose the matching movie above. Watch and Favorites are available." : "No movie match found. Watch and Favorites are available.";
@@ -121,6 +141,8 @@ internal sealed class MovieBrowser : BufferedPanel
     }
     private void ApplyMetadata(MovieMetadata result)
     {
+        var film=(result.Name,result.Year.Length>=4 ? result.Year[..4] : "");
+        if(film!=known) { known=film; if(movie!=null && trailer.Text!="Finding trailer…") ShowTrailerState(movie); }
         overview.Title.Text=result.Name+(result.Year.Length>0 ? " ("+result.Year+")" : "");
         overview.SetDescription(result.Description.Length>0 ? result.Description : "No description available.");
         string Fact(string label)=>TitleOverview.Fact(result.Facts,label);
