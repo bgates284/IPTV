@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dead Mile</title>
+<!-- Dead Mile: a 3D page of its own, shared by the web app (in an iframe) and the desktop app (in WebView2), like
+     Headcount. It uses still-life's copy of three.js and the characters in still-life/models and showdown/models.
+     Query: accent=RRGGBB (theme colour), best=N (best score kept by the host). -->
+<script type="importmap">
+{ "imports": { "three": "../still-life/vendor/three/three.module.min.js", "three/addons/": "../still-life/vendor/three/addons/" } }
+</script>
+<style>
+  :root { --accent: #00f2fe; --ink: #fff; --muted: #b9bfcc; --gold: #ffc53d; --bad: #ff4a3d; --panel: rgba(14, 16, 20, 0.78); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #14161a; color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+  .layer { position: absolute; inset: 0; pointer-events: none; }
+  #vignette { background: radial-gradient(ellipse at center, transparent 60%, rgba(0, 0, 0, 0.45) 100%); }
+  #hurt { background: radial-gradient(ellipse at center, transparent 35%, rgba(255, 30, 20, 0.5) 100%); opacity: 0; }
+  #hud { position: absolute; inset: 14px 20px auto; display: grid; grid-template-columns: 1fr auto 1fr; align-items: start; pointer-events: none; text-shadow: 0 2px 5px rgba(0, 0, 0, 0.75); }
+  #score { font-size: 30px; font-weight: 800; line-height: 1.1; }
+  #stage, #sound { color: #e3e6ee; font-size: 14px; }
+  #mid { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 6px; }
+  #track { position: relative; width: min(340px, 36vw); height: 10px; border-radius: 5px; background: rgba(0, 0, 0, 0.45); }
+  #track i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 5px; background: var(--accent); }
+  #track b { position: absolute; right: -24px; top: -7px; font-size: 18px; line-height: 24px; }
+  #bossbar { width: min(440px, 46vw); text-align: center; font-size: 13px; letter-spacing: 3px; font-weight: 800; color: #ffd9c9; }
+  #bossbar div { height: 14px; margin-top: 3px; border-radius: 7px; background: rgba(0, 0, 0, 0.5); overflow: hidden; }
+  #bossbar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #c4160c, #ff7a2e); }
+  #right { justify-self: end; text-align: right; }
+  #gun { font-size: 19px; font-weight: 800; }
+  #crew { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin: 4px 0; }
+  .chip { padding: 2px 10px; border-radius: 9px; font-size: 13px; font-weight: 700; background: var(--panel); border-left: 4px solid currentColor; text-shadow: none; }
+  #strike { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); width: min(300px, 50vw); padding: 7px 14px 9px; border-radius: 12px; background: var(--panel); text-align: center; font-weight: 700; font-size: 14px; pointer-events: none; }
+  #strike div { height: 6px; margin-top: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+  #strike i { display: block; height: 100%; width: 0; background: var(--gold); }
+  #strike.ready { box-shadow: 0 0 0 2px var(--gold), 0 0 22px rgba(255, 197, 61, 0.5); color: var(--gold); }
+  .badge { position: absolute; transform: translate(-50%, -100%); padding: 0 12px; border-radius: 12px; font-weight: 900; font-size: 18px; color: #0b0d12; background: var(--accent); white-space: nowrap; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5); }
+  .pop { position: absolute; transform: translate(-50%, -50%); font-weight: 900; white-space: nowrap; text-shadow: 0 2px 3px #000, 0 0 10px rgba(0, 0, 0, 0.6); }
+  #banner { position: absolute; left: 0; right: 0; bottom: 92px; padding: 8px 0 10px; text-align: center; pointer-events: none; text-shadow: 0 2px 6px #000; background: linear-gradient(90deg, transparent, rgba(10, 11, 14, 0.62) 30%, rgba(10, 11, 14, 0.62) 70%, transparent); }
+  #banner b { display: block; font-size: 32px; line-height: 1.15; letter-spacing: 1px; font-weight: 900; }
+  #banner span { color: #dfe3ec; }
+  #banner.danger b { color: #ff6a4d; }
+  .screen { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; padding: 18px; background: radial-gradient(ellipse at center, rgba(10, 11, 14, 0.62), rgba(10, 11, 14, 0.9)); }
+  #logo { font-size: clamp(52px, 11vw, 124px); line-height: 0.92; font-weight: 900; letter-spacing: -1px; transform: skewX(-8deg); color: #f4ead2; text-shadow: 0 2px 0 #b5742a, 0 4px 0 #8a4f18, 0 6px 0 #5f340f, 0 12px 24px #000; }
+  #logo em { font-style: normal; color: #ff5a36; text-shadow: 0 2px 0 #a3240f, 0 4px 0 #7a1808, 0 6px 0 #4d0e04, 0 12px 24px #000; }
+  .screen h1 { margin: 0 0 4px; font-size: 48px; line-height: 1.1; font-weight: 900; }
+  .screen p { margin: 12px 0 4px; font-size: 18px; color: #eceff5; max-width: 760px; }
+  .hint { color: var(--muted); font-size: 14px; }
+  .keys { margin: 14px auto 0; display: grid; grid-template-columns: max-content minmax(0, 560px); gap: 3px 16px; text-align: left; color: #d3d8e2; font-size: 14px; }
+  .keys b { color: #fff; font-weight: 700; }
+  .buttons { display: flex; gap: 12px; margin-top: 16px; justify-content: center; }
+  .screen button { font: 700 17px "Segoe UI", system-ui, sans-serif; border: 0; border-radius: 12px; min-height: 46px; padding: 0 28px; cursor: pointer; color: #0b0d12; background: var(--accent); }
+  .screen button.plain { color: #fff; background: rgba(255, 255, 255, 0.14); }
+  .screen button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #choices { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin: 18px 0 10px; }
+  #choices button { width: 210px; min-height: 226px; padding: 16px 14px; display: flex; flex-direction: column; align-items: center; gap: 7px; color: #fff; background: #1d2128; border: 3px solid transparent; font-weight: 400; font-size: 14px; line-height: 1.4; }
+  #choices button.on { border-color: var(--c); background: #272d37; transform: translateY(-5px); }
+  #choices .icon { display: grid; place-items: center; width: 62px; height: 62px; border-radius: 50%; font-size: 29px; background: var(--c); color: #0b0d12; }
+  #choices b { font-size: 18px; line-height: 1.2; }
+  #choices small { margin-top: auto; font-size: 13px; font-weight: 700; color: var(--c); }
+  #choices button:disabled { opacity: 0.5; cursor: default; }
+  #loading { width: 260px; height: 8px; margin-top: 18px; border-radius: 4px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+  #loading i { display: block; height: 100%; width: 0; background: var(--accent); }
+  @media (max-height: 700px) { .keys { font-size: 12.5px; gap: 1px 12px; margin-top: 8px; } .screen p { font-size: 15px; margin-top: 8px; } #logo { font-size: clamp(40px, 8vw, 76px); } .buttons { margin-top: 10px; } #choices button { min-height: 196px; } }
+  @media (max-width: 620px) { .keys { display: none; } #choices button { width: 150px; min-height: 190px; padding: 10px 8px; } .badge { font-size: 16px; } #score { font-size: 22px; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="Dead Mile"></canvas>
+<div class="layer" id="vignette"></div>
+<div class="layer" id="hurt"></div>
+<div class="layer" id="marks"></div>
+<div id="hud" hidden>
+  <div><div id="score">0</div><div id="stage">Mile 1</div></div>
+  <div id="mid"><div id="track"><i></i><b>☠</b></div><div id="bossbar" hidden><span>THE COLOSSUS</span><div><i></i></div></div></div>
+  <div id="right"><div id="gun">Rifle</div><div id="crew"></div><div id="sound">Sound on · M</div></div>
+</div>
+<div id="strike" hidden><span>Airstrike</span><div><i></i></div></div>
+<div id="banner" hidden><b></b><span></span></div>
+<div id="card" class="screen">
+  <div id="logo">DEAD <em>MILE</em></div>
+  <h1 id="card-title" hidden></h1>
+  <p id="card-line">The highway out is two lanes wide: the horde fills one, your reinforcements line the other.</p>
+  <div class="hint" id="card-hint">Loading…</div>
+  <div id="loading"><i></i></div>
+  <div class="keys" id="card-keys">
+    <b>← → or A D, or the mouse</b><span>Steer the squad between the lanes (on a touch screen, drag). It fires by itself</span>
+    <b>Left lane</b><span>Thin out the horde and break crates for bigger guns before they reach you</span>
+    <b>Right lane</b><span>Run through the gates to grow the squad. A ☠ gate gives more, and lets a pack loose</span>
+    <b>↑ or W, held</b><span>Push forward: more gates, more zombies, half as many points again</span>
+    <b>Space or right-click</b><span>Airstrike, once kills have charged it</span>
+    <b>Controller</b><span>Stick or D-pad steers, up or Ⓐ pushes forward, Ⓧ airstrike, Start pauses, Ⓑ back</span>
+    <b>2 players</b><span>Take turns: Ⓐ on a second controller, or 2, on this screen. The higher score wins</span>
+    <b>U · P · M · Esc</b><span>Upgrades · Pause · Sound · Back to Games</span>
+  </div>
+  <div class="buttons" id="card-buttons" hidden><button id="card-button" type="button">Play</button><button id="card-upgrades" class="plain" type="button">Upgrades</button></div>
+</div>
+<div id="chooser" class="screen" hidden>
+  <h1 id="chooser-title"></h1><div class="hint" id="chooser-line"></div>
+  <div id="choices"></div>
+  <div class="hint" id="chooser-hint"></div>
+  <div class="buttons"><button id="chooser-back" class="plain" type="button">Done</button></div>
+</div>
+<script type="module" src="game.js"></script>
+</body>
+</html>

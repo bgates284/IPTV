@@ -68,7 +68,7 @@ const visuals = new Visualizer($("visuals"), $("radio-audio"));
 const details = new Details($("details"), {
   history, settings: () => settings,
   onBack: detailsBack, onPlay: (item) => startPlayback(item, 0), onResume: startPlayback, onFavorite: toggleFavorite,
-  onPerson: (person) => openDetails({ person }), onOpen: (card) => openDetails({ card }), findInLibrary,
+  onPerson: (person) => openDetails({ person }), onOpen: (card) => openDetails({ card }), onTrailer: playTrailer, findInLibrary,
 });
 const games = new GameRunner($("game-canvas"));
 games.onBack = () => showGamesMenu(); // Ⓑ on a controller
@@ -496,6 +496,7 @@ async function syncWakeLock() {
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncWakeLock(); });
 function updatePlaybackUI() {
+  $("player-favorite").hidden = $("popout-button").hidden = !!current?.trailer;
   syncWakeLock();
   syncVisuals();
   syncPauseCard();
@@ -503,6 +504,7 @@ function updatePlaybackUI() {
   const pause = $("pause"), seek = $("seek"), timing = $("timing"), message = $("stage-message");
   $("skip-back").disabled = $("skip-forward").disabled = !current || current.kind === "YouTube" || !player.seekable;
   if (!current) { pause.textContent = "▶  Play"; seek.disabled = true; seek.value = 0; timing.textContent = "00:00 / LIVE"; message.hidden = true; return; }
+  if (current.trailer) { pause.disabled = $("skip-back").disabled = $("skip-forward").disabled = false; pause.textContent = current.playing ? "Ⅱ  Pause" : "▶  Play"; seek.disabled = true; timing.textContent = "Trailer"; message.hidden = true; return; }
   if (current.kind === "YouTube") { pause.disabled = seek.disabled = true; timing.textContent = "YouTube"; message.hidden = true; return; }
   pause.disabled = false;
   pause.textContent = player.playing ? "Ⅱ  Pause" : "▶  Play";
@@ -771,11 +773,11 @@ function saveProgress(item, p, recorded) {
   return ended;
 }
 
-$("pause").addEventListener("click", () => { if (current && !player.togglePause()) startPlayback(current, 0); });
+$("pause").addEventListener("click", () => { if (current && !togglePlay()) startPlayback(current, 0); });
 $("seek").addEventListener("input", (e) => player.seekFraction(e.target.value / 1000));
 for (const [id, by] of [["skip-back", -10], ["skip-forward", 10]]) {
   $(id).addEventListener("mousedown", (e) => e.preventDefault()); // keeps the focus where it was, so Space still pauses
-  $(id).addEventListener("click", () => { player.skip(by); updatePlaybackUI(); });
+  $(id).addEventListener("click", () => { skipBy(by); updatePlaybackUI(); });
 }
 // Visuals for radio: each click moves to the next style. Turning them on or off restarts the station, because
 // the sound moves to (or from) the element the visuals listen to; between styles it carries straight on.
@@ -907,6 +909,37 @@ async function playYouTube(id, title) {
     } catch { /* title stays generic */ }
   }
 }
+// A movie's trailer: found on YouTube by the server (/api/trailer) and played by trailer/index.html in the player's frame.
+// Its end, or going back, returns to the movie's page. Returns false when the movie has none.
+async function playTrailer(movie, { title, year }, stillThere) {
+  const search = `${title} ${year} official trailer`.replace(/\s+/g, " ");
+  // Without STREAM's server there is no way to look it up from the page.
+  if (!server) { window.open("https://www.youtube.com/results?search_query=" + encodeURIComponent(search), "_blank", "noopener"); return true; }
+  let ids, problem = "The trailer couldn't be looked up. Check the connection and try again.";
+  try { const r = await fetch(`api/trailer?title=${encodeURIComponent(title)}&year=${encodeURIComponent(year)}`); const found = await r.json(); if (found.error) problem = found.error; if (!r.ok || !found.ids) throw new Error(problem); ids = found.ids; }
+  catch { toast(problem); return true; }
+  if (!ids.length) return false;
+  if (!stillThere() || current) return true;
+  captureProgress(); player.stop(); pauseMusic(); quietPips();
+  current = catalog.newItem({ kind: "YouTube", name: `Trailer  ·  ${title}${year ? ` (${year})` : ""}`, url: "https://www.youtube.com/watch?v=" + ids[0] });
+  current.trailer = true; current.playing = true;
+  const frame = $("youtube-frame"); frame.src = "trailer/index.html?ids=" + ids.join(",");
+  frame.hidden = false; $("video").hidden = true; $("radio-art").hidden = true;
+  $("now-playing").textContent = current.name; showPlayback(); updatePlaybackUI(); updateFavoriteButton();
+  return true;
+}
+const tellTrailer = (message) => $("youtube-frame").contentWindow?.postMessage(message, location.origin);
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || e.source !== $("youtube-frame").contentWindow || !current?.trailer) return;
+  const said = e.data?.type;
+  if (said === "trailer-playing" || said === "trailer-paused") { current.playing = said === "trailer-playing"; updatePlaybackUI(); }
+  else if (said === "trailer-ended") showLibrary();
+  else if (said === "trailer-back") { if (document.fullscreenElement) document.exitFullscreen(); else if (document.body.classList.contains("expanded")) setExpanded(false); else showLibrary(); }
+  else if (said === "trailer-fullscreen") toggleFullscreen();
+});
+/** Play or pause, and ten seconds either way, for whatever is on: a trailer plays in a frame of its own. */
+function togglePlay() { if (current?.trailer) { tellTrailer({ type: "toggle" }); return true; } return player.togglePause(); }
+function skipBy(by) { if (current?.trailer) tellTrailer({ type: "skip", by }); else player.skip(by); }
 function stopYouTube() { const f = $("youtube-frame"); if (!f.hidden) { f.src = "about:blank"; f.hidden = true; $("video").hidden = false; } }
 function renderYouTubeRecent() {
   const box = $("youtube-recent"), list = recentVideos();
@@ -1102,10 +1135,10 @@ function stepSection(by) {
     if (canSkipToNext() && step === "ArrowDown") { pauseNext.focus(); return; }
     if (canSkipToNext() && step === "ArrowUp") { pauseNext.blur(); return; }
     if (pressed("a") && canSkipToNext() && document.activeElement === pauseNext) { skipToNextEpisode(); return; }
-    if (pressed("a") || pressed("start")) { player.togglePause(); return; }
+    if (pressed("a") || pressed("start")) { togglePlay(); return; }
     if (pressed("select")) { setExpanded(!document.body.classList.contains("expanded")); return; }
     if (pressed("x")) { $("player-favorite").click(); return; }
-    if ((step === "ArrowLeft" || step === "ArrowRight")) player.skip(step === "ArrowRight" ? 10 : -10);
+    if ((step === "ArrowLeft" || step === "ArrowRight")) skipBy(step === "ArrowRight" ? 10 : -10);
     return;
   }
   if (pressed("l1")) { stepSection(-1); return; }
@@ -1123,7 +1156,7 @@ function stepSection(by) {
   if (pressed("select")) nextList();
   if (pressed("y")) { search.focus(); search.select(); }
 })(performance.now());
-// A game with a page of its own (Still Life, Headcount, Rebound and Showdown, in 3D) runs in a frame; it reports scores and asks to go back by message.
+// A game with a page of its own (Still Life, Headcount, Rebound, Showdown and Dead Mile, in 3D) runs in a frame; it reports scores and asks to go back by message.
 function launchGame(info) {
   $("games-menu-view").hidden = true; $("game-view").hidden = false;
   $("game-title").textContent = info.title; $("game-help").textContent = info.help;
@@ -1143,7 +1176,7 @@ function showGamesMenu() {
   $("game-view").hidden = true; $("games-menu-view").hidden = false; renderGamesMenu(); $("games-menu").focus();
 }
 addEventListener("message", (e) => {
-  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount", "rebound", "showdown", "nintendo"].includes(e.data?.source) || !pageGame) return;
+  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount", "rebound", "showdown", "dead-mile", "nintendo"].includes(e.data?.source) || !pageGame) return;
   if (e.data.type === "back") showGamesMenu();
   else if (e.data.type === "score" && Number.isFinite(e.data.score)) submit(pageGame.title, Math.round(e.data.score));
 });
@@ -1215,7 +1248,7 @@ document.addEventListener("keydown", (e) => {
   const typing = e.target.matches?.("input[type=text], input[type=search], input[type=url], input[type=password], textarea");
   const playing = !$("playback").hidden;
   if (e.key === "F11" && current) { e.preventDefault(); toggleFullscreen(); return; }
-  if (e.key === " " && playing && !typing && e.target.tagName !== "BUTTON") { e.preventDefault(); if (!e.repeat) player.togglePause(); return; }
+  if (e.key === " " && playing && !typing && e.target.tagName !== "BUTTON") { e.preventDefault(); if (!e.repeat) togglePlay(); return; }
   if (playing && !typing && current && current.kind !== "Radio" && current.kind !== "YouTube" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.key === "s" || e.key === "S") { toggleSubtitles(); return; }
     if (e.key === "a" || e.key === "A") { nextAudio(); return; }

@@ -24,11 +24,12 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\stream.ico" LogicalName="Stream.AppIcon" />
-    <!-- Still Life, Headcount, Rebound and Showdown (3D) are web pages shared with STREAM.Web; the desktop app shows them in WebView2. The files
+    <!-- Still Life, Headcount, Rebound, Showdown and Dead Mile (3D) are web pages shared with STREAM.Web; the desktop app shows them in WebView2. The files
          travel inside the single-file exe and are extracted with the rest of its content at start-up. -->
     <Content Include="..\STREAM.Web\wwwroot\games\shared\**\*" Link="games\shared\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\still-life\**\*" Link="games\still-life\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\headcount\**\*" Link="games\headcount\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\STREAM.Web\wwwroot\games\dead-mile\**\*" Link="games\dead-mile\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\rebound\**\*" Link="games\rebound\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\STREAM.Web\wwwroot\games\showdown\**\*" Exclude="..\STREAM.Web\wwwroot\games\showdown\_*" Link="games\showdown\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Nintendo, Super Nintendo and All Consoles: the emulators' page. The games themselves stay in the user's Games folder and are never included. -->
@@ -38,6 +39,8 @@
     <Content Include="..\STREAM.Web\wwwroot\js\visualizer.js" Link="web\js\visualizer.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Music: the web app's Music page, shown in WebView2 by MusicHost. -->
     <Content Include="..\STREAM.Web\wwwroot\music\**\*" Link="web\music\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Trailers: the web app's trailer page, shown in WebView2 by TrailerHost. -->
+    <Content Include="..\STREAM.Web\wwwroot\trailer\**\*" Link="web\trailer\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="LibVLCSharp" Version="3.9.4" />
     <!-- On the Windows 10 framework LibVLCSharp also brings in the Windows App SDK for its WinUI player, which this
          WinForms app doesn't use and which breaks single-file publishing; leave it out. -->

@@ -55,15 +55,18 @@ internal sealed class MusicHost : Control
         HandleCreated += async (_, _) => await StartAsync();
     }
 
+    /// <summary>The browser profile with the ad blocker; trailers use it too. Everything using it must ask for the same options.</summary>
+    // Songs start from the page's buttons, which the player's own view never sees as a click.
+    internal static Task<CoreWebView2Environment> CreateEnvironment() => CoreWebView2Environment.CreateAsync(null, DataDir,
+        new CoreWebView2EnvironmentOptions("--disable-direct-composition --disable-skia-graphite --autoplay-policy=no-user-gesture-required") { AreBrowserExtensionsEnabled = true });
+
     private async Task StartAsync()
     {
         try
         {
             string root = Path.Combine(AppContext.BaseDirectory, "web"); // the page, and the visualizer it shares with radio
             if (!File.Exists(Path.Combine(root, "music", "index.html"))) { status.Text = "Music's files are missing from this copy of STREAM."; return; }
-            // Songs start from the page's buttons, which the player's own view never sees as a click.
-            var options = new CoreWebView2EnvironmentOptions("--disable-direct-composition --disable-skia-graphite --autoplay-policy=no-user-gesture-required") { AreBrowserExtensionsEnabled = true };
-            var environment = await CoreWebView2Environment.CreateAsync(null, DataDir, options);
+            var environment = await CreateEnvironment();
             await player.EnsureCoreWebView2Async(environment);
             await page.EnsureCoreWebView2Async(environment);
             if (IsDisposed) return;

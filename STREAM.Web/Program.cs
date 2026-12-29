@@ -76,6 +76,14 @@ app.MapGet("/api/music/radio", async (string? id) =>
     { return Results.Json(new { items = Array.Empty<STREAM.MusicCatalog.Track>() }); }
 });
 
+// A movie's trailer: YouTube video ids, best first, which wwwroot/trailer plays. The desktop app's code (TrailerFinder).
+app.MapGet("/api/trailer", async (string? title, string? year) =>
+{
+    try { return Results.Json(new { ids = await STREAM.TrailerFinder.FindAsync(music, title ?? "", year ?? "") }); }
+    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
+    { return Results.Json(new { error = STREAM.TrailerFinder.Problem(ex) }); }
+});
+
 // The consoles' tiles in Games: the games in this PC's Games folder (see RomLibrary), which the page in wwwroot/games/nintendo plays.
 app.MapGet("/api/roms/list", (string? system) => system == STREAM.RomLibrary.All ? Results.Json(new { consoles = STREAM.RomLibrary.Shelves() }) : Results.Json(new { games = STREAM.RomLibrary.List(system ?? STREAM.RomLibrary.Nes) }));
 app.MapGet("/api/roms/file", (string? path) => STREAM.RomLibrary.Resolve(path ?? "") is { } file

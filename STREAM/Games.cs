@@ -1445,6 +1445,56 @@ internal static class HeadcountTile
     }
 }
 
+// DEAD MILE — a squad against the horde on a two-lane highway. The game is a web page in 3D (games/dead-mile, shared
+// with STREAM.Web) shown in WebGameHost; this draws its menu tile.
+internal static class DeadMileTile
+{
+    public static void Preview(Graphics g, RectangleF r)
+    {
+        var state = g.Save(); g.SmoothingMode = SmoothingMode.AntiAlias; g.SetClip(r);
+        float cx = r.X + r.Width / 2, hy = r.Y + r.Height * 0.24f; var rnd = new Random(5);
+        float Side(float t) => r.Width * (0.05f + 0.4f * t);
+        float At(float t) => hy + (r.Bottom - hy) * t;
+        void Fill(Color c, float x, float y, float w, float h) { using var b = new SolidBrush(c); g.FillRectangle(b, x, y, w, h); }
+        void Dot(Color c, float x, float y, float s) { using var b = new SolidBrush(c); g.FillEllipse(b, x - s, y - s, s * 2, s * 2); }
+        void Quad(Color c, float a, float b, float t0, float t1) { using var brush = new SolidBrush(c); g.FillPolygon(brush, new[] { new PointF(cx + a * Side(t0), At(t0)), new PointF(cx + b * Side(t0), At(t0)), new PointF(cx + b * Side(t1), At(t1)), new PointF(cx + a * Side(t1), At(t1)) }); }
+        void Say(string text, float x, float y, float w, float h)
+        {
+            using var font = new Font("Segoe UI", Math.Max(7f, h * 0.7f), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var sf = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.NoClip) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString(text, font, Brushes.White, new RectangleF(x, y, w, h), sf);
+        }
+        using (var sky = new LinearGradientBrush(new RectangleF(r.X, r.Y, r.Width, hy - r.Y + 1), Color.FromArgb(96, 124, 140), Color.FromArgb(206, 206, 180), LinearGradientMode.Vertical)) g.FillRectangle(sky, r.X, r.Y, r.Width, hy - r.Y);
+        for (int i = 0; i < 12; i++) { float w = r.Width * (0.05f + rnd.NextSingle() * 0.06f), h = r.Height * (0.06f + rnd.NextSingle() * 0.16f); Fill(Color.FromArgb(140, 146, 136), r.X + rnd.NextSingle() * r.Width, hy - h, w, h + 2); }
+        Fill(Color.FromArgb(94, 98, 80), r.X, hy, r.Width, r.Bottom - hy);
+        foreach (int s in new[] { -1, 1 })
+            for (int i = 0; i < 2; i++)
+            {
+                float w = r.Width * 0.11f, x = cx + s * r.Width * (0.33f + i * 0.11f) - w / 2, y = r.Y + r.Height * (0.2f - i * 0.07f);
+                Fill(i == 1 ? Color.FromArgb(122, 81, 54) : Color.FromArgb(108, 116, 112), x, y, w, r.Height); Fill(Color.FromArgb(201, 154, 30), x, y + r.Height * 0.12f, w, 3);
+            }
+        // The highway: hazard edges, asphalt, the barrier between the lanes and their dashes.
+        Quad(Color.FromArgb(196, 150, 32), -1.08f, 1.08f, 0, 1); Quad(Color.FromArgb(74, 75, 80), -1, 1, 0, 1); Quad(Color.FromArgb(170, 168, 160), -0.04f, 0.04f, 0, 0.6f);
+        foreach (float s in new[] { -0.5f, 0.5f }) for (int i = 0; i < 5; i++) Quad(Color.FromArgb(225, 222, 208), s - 0.012f, s + 0.012f, i * 0.2f, i * 0.2f + 0.09f);
+        // Gates down the right lane; the horde and a crate in the left.
+        foreach (var (t, text, c) in new[] { (0.12f, "+1", Color.FromArgb(184, 47, 157, 255)), (0.24f, "+3", Color.FromArgb(184, 180, 92, 255)), (0.42f, "+2", Color.FromArgb(184, 47, 157, 255)) })
+        { float w = Side(t) * 0.84f, h = r.Height * (0.07f + t * 0.32f), x = cx + Side(t) * 0.08f; Fill(c, x, At(t) - h, w, h); Say(text, x, At(t) - h, w, h); }
+        for (int i = 0; i < 26; i++)
+        {
+            float t = 0.05f + i / 26f * 0.5f, x = cx - Side(t) * (0.12f + rnd.NextSingle() * 0.8f), k = r.Height * (0.012f + t * 0.045f); var c = i % 3 != 0 ? Color.FromArgb(92, 112, 62) : Color.FromArgb(122, 96, 74);
+            Fill(c, x - k * 0.8f, At(t) - k * 3.4f, k * 1.6f, k * 3.4f); Dot(c, x, At(t) - k * 4, k * 0.85f);
+        }
+        float bw = Side(0.4f) * 0.62f, bh = bw * 0.62f, bx = cx - Side(0.4f) * 0.86f, by = At(0.4f) - bh; Fill(Color.FromArgb(150, 100, 52), bx, by, bw, bh);
+        using (var edge = new Pen(Color.FromArgb(84, 50, 22), 2)) g.DrawRectangle(edge, bx, by, bw, bh);
+        Say("54", bx, by, bw, bh);
+        // The squad and its fire.
+        float sx = cx - Side(0.86f) * 0.42f, sy = At(0.88f), u = r.Height * 0.026f;
+        using (var shot = new Pen(Color.FromArgb(255, 214, 122), 2)) for (int i = 0; i < 7; i++) { float x = sx + (i - 3) * u * 1.5f, y = sy - r.Height * (0.16f + rnd.NextSingle() * 0.2f); g.DrawLine(shot, x, y, x + (cx - x) * 0.03f, y - u * 2); }
+        for (int i = 0; i < 9; i++) { float x = sx + (i % 5 - 2 + (i > 4 ? 0.5f : 0)) * u * 2, y = sy + (i > 4 ? u * 2.2f : 0); Fill(Color.FromArgb(44, 58, 70), x - u * 0.75f, y - u * 3, u * 1.5f, u * 3); Dot(Theme.Accent, x, y - u * 3.6f, u * 0.8f); }
+        g.Restore(state);
+    }
+}
+
 // The games menu: tiles under their sections' headings ("Consoles", "Made for STREAM"), each section starting a new row.
 // Tiles shrink to fit more across (down to a readable minimum); scroll with the wheel. Arrows + Enter, or click.
 internal sealed class GamesMenu : Control

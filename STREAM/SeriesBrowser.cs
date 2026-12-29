@@ -124,10 +124,20 @@ internal sealed class SeriesBrowser : BufferedPanel
             if (saved.HasValue && !force && client.SelectedImdbId(selected).Length == 0 && !client.OmdbConfigured) { await LoadDetails(new SeriesMetadata { Id = saved.Value }, token); return; }
             var found = await client.Search(selected.Name, token); token.ThrowIfCancellationRequested();
             matches = found;
-            string Normalize(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"[^\p{L}\p{N}]", "").ToUpperInvariant();
-            var exact = matches.Where(m => Normalize(m.Name) == Normalize(selected.Name)).ToList();
             metadataMatch.SetChoices(matches.Select(m => m.MatchLabel), "Choose metadata match"); metadataMatch.Visible = matches.Count > 0;
-            if (exact.Count == 1) { client.Remember(selected, exact[0]); await LoadDetails(exact[0], token); }
+            void Note(string text) { if (text.Length > 0 && metadata != null && !token.IsCancellationRequested) detail.Text = detail.Text.Length > 0 ? detail.Text + " " + text : text; }
+            // Match show: keep what was chosen before until another one is picked.
+            if (matches.FirstOrDefault(m => m.Provider == "OMDb" ? m.ImdbId == imdbId : m.Id == saved) is { } kept)
+            { metadataMatch.SelectChoice(kept.MatchLabel); await LoadDetails(kept, token); Note("Choose another match above if this one isn't right."); return; }
+            int version = detailVersion, lastSeason = allEpisodes.Select(e => e.SeasonNumber ?? 0).Where(n => n < 1900).DefaultIfEmpty().Max();
+            var pick = await TitleMatch.Choose(matches, m => TitleMatch.Closeness(selected.Name, m.Name, m.Premiered), m => m.Popularity,
+                async m => TitleMatch.Information(await client.Details(m, token), m.Popularity, lastSeason), token);
+            if (version != detailVersion) return; // one was picked by hand meanwhile
+            if (pick.Best != null)
+            {
+                if (pick.Sure) client.Remember(selected, pick.Best);
+                metadataMatch.SelectChoice(pick.Best.MatchLabel); await LoadDetails(pick.Best, token); Note(TitleMatch.Note(pick));
+            }
             else NoDetails(matches.Count > 0 ? "Choose a metadata match above. Playback is available now." : "No metadata match found. Playlist episodes are available.");
         }
         catch (OperationCanceledException) { if (!token.IsCancellationRequested) NoDetails("Metadata request timed out. Playback is still available."); }

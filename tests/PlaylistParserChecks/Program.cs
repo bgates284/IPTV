@@ -297,7 +297,28 @@ using (var omdb = new OmdbMetadataClient(budgetCache,()=>"fixture-key",restarted
 }
 Equal(MovieCatalog.Lookup("EN | The Example (2020) [1080p]").Title,"The Example","Movie lookup removes provider and quality tags");
 Equal(MovieCatalog.Lookup("EN | The Example (2020) [1080p]").Year,"2020","Movie lookup preserves release year");
-Equal(MovieCatalog.IsExactMatch("The Example (2020)",new MovieMetadata { Name="The Example",Year="2021" }),false,"Remakes require matching year");
+// Several results for one title: closest name and year first, then the one with the most information.
+Equal(TitleMatch.Closeness("The Example (2020)","The Example","2020"),0,"Same name and year is closest");
+Equal(TitleMatch.Closeness("The Example (2020)","The Example","2021"),1,"A year out is nearly as close");
+Equal(TitleMatch.Closeness("The Example (2020)","The Example","1984") > TitleMatch.SureUpTo,true,"A remake from another year is only a guess");
+Equal(TitleMatch.Closeness("Law & Order","Law and Order","1990"),2,"And and & are the same");
+Equal(TitleMatch.Closeness("Office","The Office","2005"),2,"A leading article may be missing");
+Equal(TitleMatch.Closeness("The 'Burbs (1989)","The ’Burbs","1989"),0,"Apostrophe styles are the same");
+Equal(TitleMatch.Closeness("Heat (1995)","Cheat","1995"),null,"Another title is not a match");
+Equal(TitleMatch.Closeness("Heat (1995)","Heat Wave","2022"),null,"A longer title from another year is not a match");
+{
+    MovieMetadata Film(string id,string name,string year,string plot="",string facts="") => new() { ImdbId=id,Name=name,Year=year,Description=plot,Facts=facts };
+    var sparse=Film("a","The Example","2020"); var full=Film("b","The Example","2020","A long description of the film.","IMDb votes: 250,000\nGenres: Drama"); var other=Film("c","The Example Returns","2020",new string('x',600),"IMDb votes: 2,000,000");
+    async Task<TitleMatch.Pick<MovieMetadata>> Best(string title,Func<MovieMetadata,Task<double>> info,params MovieMetadata[] found) => await TitleMatch.Choose(found,m=>TitleMatch.Closeness(title,m.Name,m.Year),_=>0,info,CancellationToken.None);
+    Task<double> Info(MovieMetadata m) => Task.FromResult(TitleMatch.Information(m));
+    var pick=await Best("The Example (2020)",Info,other,sparse,full);
+    Equal(pick.Best?.ImdbId,"b","The namesake with the most information wins, never a less close title"); Equal(pick.Sure,true,"A same-name pick is remembered"); Equal(pick.Tied,2,"Both namesakes are counted");
+    pick=await Best("The Example (2020)",m=>m==full ? throw new HttpRequestException() : Info(m),sparse,full);
+    Equal(pick.Best?.ImdbId,"a","A result that fails to load is passed over"); Equal(pick.Sure,false,"An incomplete comparison is not remembered");
+    Equal((await Best("Something Else",Info,sparse,full)).Best,null,"Nothing similar: no pick");
+    var early=new SeriesMetadata { Description=new string('x',600),Episodes=new() { new() { Season=1 } } }; var late=new SeriesMetadata { Episodes=new() { new() { Season=9 } } };
+    Equal(TitleMatch.Information(late,0,8) > TitleMatch.Information(early,100,8),true,"A show with too few seasons for the playlist loses");
+}
 const string movieJson = """
 {"Title":"The Example","Year":"2020","Rated":"PG-13","Released":"02 May 2020","Runtime":"125 min","Genre":"Adventure","Director":"Movie Director","Writer":"Movie Writer","Actors":"Movie Actor","Plot":"A complete movie description.","imdbRating":"8.4","imdbID":"tt2222222","Type":"movie","Response":"True"}
 """;
