@@ -1,6 +1,8 @@
 // Picture in picture: a small floating panel for something that keeps playing while the app does something else.
 // It holds the <video> element itself, moved out of the player page, so the stream carries on without reconnecting.
 // The panels are popovers, which puts them above everything on the page, a full screen player or game included.
+import { isLiveItem } from "./player.js";
+
 const ICONS = {
   pause: "M7 5h4v14H7zm6 0h4v14h-4z", play: "M8 5v14l11-7z", back: "M4 4h16v16H4zm2 2v12h12V6zm2 2h8v8H8z", close: "m6.4 5 5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z",
   sound: "M4 9v6h4l5 5V4L8 9zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z", muted: "M4 9v6h4l5 5V4L8 9zm11.4 0L14 10.4l1.6 1.6-1.6 1.6 1.4 1.4 1.6-1.6 1.6 1.6 1.4-1.4-1.6-1.6 1.6-1.6L18.6 9 17 10.6z",
@@ -49,7 +51,7 @@ export class PipPanel {
   get muted() { return this.player.main.muted; }
   set muted(on) { this.player.main.muted = on; if (!on && this.volume === 0) this.volume = 50; this.player.setVolume(this.volume / 100); this.show(); }
   setVolume(v) { this.volume = Math.max(0, Math.min(100, v)); this.player.setVolume(this.volume / 100); this.player.main.muted = this.volume === 0; this.show(); }
-  togglePause() { if (!this.player.togglePause()) this.player.play(this.item.url, { radio: this.item.kind === "Radio" }); this.show(); }
+  togglePause() { if (!this.player.togglePause()) this.player.play(this.item.url, { radio: this.item.kind === "Radio", live: isLiveItem(this.item) }); this.show(); }
 
   /** The buttons and the title, as things stand. */
   show() {
@@ -57,7 +59,7 @@ export class PipPanel {
     this.face(this.pauseButton, paused ? "play" : "pause", paused ? "Play" : "Pause");
     this.face(this.soundButton, this.muted ? "muted" : "sound", this.muted ? "Unmute" : "Mute (the mouse wheel changes the volume)");
     this.soundButton.classList.toggle("on", !this.muted);
-    const note = p.state === "error" ? "Playback failed  ·  " : p.state === "connecting" ? "Connecting…  ·  " : "";
+    const note = p.state === "error" ? "Playback failed  ·  " : p.reconnecting ? "Reconnecting…  ·  " : p.state === "connecting" ? "Connecting…  ·  " : "";
     if (this.title.textContent !== note + this.item.name) this.title.textContent = note + this.item.name;
   }
 

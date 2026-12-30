@@ -386,7 +386,7 @@ public sealed partial class MainForm : Form
         // Controls grow to as many wrapped rows as the width needs; a small window hides the extras.
         controls.AutoSize = true; controls.AutoSizeMode = AutoSizeMode.GrowAndShrink; controls.MinimumSize = new Size(0, 48);
         controls.SizeChanged += (_, _) => FitSeekBar();
-        playback.Controls.Add(pauseOverlay); playback.Controls.Add(radioVisuals); playback.Controls.Add(radioArt); playback.Controls.Add(video); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
+        playback.Controls.Add(liveNote); playback.Controls.Add(pauseOverlay); playback.Controls.Add(radioVisuals); playback.Controls.Add(radioArt); playback.Controls.Add(video); playback.Controls.Add(controls); playback.Controls.Add(playerHeader);
         SwitchView("Live TV"); ResumeLayout(true);
     }
     private void SwitchView(string name)
@@ -823,7 +823,7 @@ public sealed partial class MainForm : Form
         if (current == null) QuietPips();
         musicWeb?.PauseMedia();
         WaitForStop();
-        player.Stop();
+        player.Stop(); liveWatches.Remove(player);
         endedRecorded = false;
         pendingResume = resumePosition > 0 ? resumePosition : null;
         resumeDeadline = DateTime.UtcNow.AddSeconds(40); nextHistorySave = DateTime.UtcNow.AddSeconds(10);
@@ -839,7 +839,7 @@ public sealed partial class MainForm : Form
         current = channel; skipTarget = null; now.Text = channel.Name; favorite.Text = channel.Favorite ? "★ Favorited" : "☆ Favorite";
         // Radio has no picture: show the station card where the video would be.
         bool isRadio = channel.Kind == "Radio";
-        endHandledFor = null; wantPaused = paused; pauseOverlay.Visible = false; ResetTracks();
+        endHandledFor = null; wantPaused = paused; pauseOverlay.Visible = liveNote.Visible = false; ResetTracks();
         PreparePoster(channel);
         video.Visible = !isRadio;
         if (isRadio) { radioArt.ShowStation(channel); radioVisuals.ShowStation(channel); }
@@ -853,7 +853,7 @@ public sealed partial class MainForm : Form
     private void SyncKeepAwake()
     {
         static bool Runs(MediaPlayer p) => p.IsPlaying || p.State is VLCState.Opening or VLCState.Buffering;
-        bool playing = !resourcesDisposed && (current != null && Runs(player) || pips.Any(p => Runs(p.Player)));
+        bool playing = !resourcesDisposed && (current != null && (Runs(player) || WatchOf(player) is { Reconnecting: true }) || pips.Any(p => Runs(p.Player) || WatchOf(p.Player) is { Reconnecting: true }));
         if (playing == keepingAwake) return;
         keepingAwake = playing;
         SetThreadExecutionState(playing ? EsContinuous | EsSystemRequired | EsDisplayRequired : EsContinuous);
@@ -873,6 +873,7 @@ public sealed partial class MainForm : Form
         }
         if (DateTime.UtcNow >= nextHistorySave || (player.State == VLCState.Ended && !endedRecorded))
         { CaptureProgress(); nextHistorySave = DateTime.UtcNow.AddSeconds(10); }
+        WatchLive(player, current, wantPaused);
         if (player.State == VLCState.Ended) { OnPlaybackEnded(); if (current == null) return; } // in case VLC's event was missed
         SyncPauseState(); SyncTracks();
         if (player.State == VLCState.Error && pips.Count > 0) status.Text = "Your provider may not allow this many streams at once. Close a popped-out one and try again.";
@@ -880,6 +881,7 @@ public sealed partial class MainForm : Form
         skipBack.Enabled = skipForward.Enabled = player.IsSeekable && player.Length > 0;
         if (!seek.Capture) seek.Value = Math.Clamp((int)(player.Position*1000), 0, 1000);
         timing.Text = player.State == VLCState.Error ? "Playback failed" : player.Length > 0 ? $"{TimeSpan.FromMilliseconds(Math.Max(0, player.Time)):hh\\:mm\\:ss} / {TimeSpan.FromMilliseconds(player.Length):hh\\:mm\\:ss}" : player.State == VLCState.Opening || player.State == VLCState.Buffering ? "Connecting…" : "● LIVE";
+        ShowLiveNote();
     }
     private void PostToUi(Action action)
     {

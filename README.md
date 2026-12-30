@@ -81,6 +81,8 @@ The window can be resized from any edge or corner down to 480×300 and supports 
 
 ## Picture in picture
 
+A live channel or radio station that drops is connected again by itself, in the player and in small windows: when the stream ends, fails, or stands still for about 12 seconds. The first try is immediate, later ones wait longer, and after 12 it asks you to press Play. Pausing is never treated as a drop, and a channel that never started is not retried. `STREAM/LiveWatch.cs` decides this for the desktop app and `player.js` for the web app.
+
 **Pop out** in the player bar (or P) moves what is playing, a channel, film, episode or radio station, into a small window that stays on top while you browse, start something else, use Music or play a game. Up to four can be open at once. The stream carries on without reconnecting, because the window takes over the running player (`STREAM/PipWindow.cs` and `MainForm.Pip.cs`; `wwwroot/js/pip.js` in the web app, where the panels float inside the page).
 
 - Each has play / pause, a speaker button, a button back to the main window (or double-click the picture) and close. Drag the picture to move it, an edge (the corner in the web app) to resize it, and use the mouse wheel over it for its own volume.

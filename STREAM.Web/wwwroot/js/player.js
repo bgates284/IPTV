@@ -5,6 +5,11 @@ import { proxyUrl } from "./net.js";
 
 const NATIVE_EXT = /\.(mp4|m4v|mkv|webm|mov|mp3|aac|m4a|ogg|oga|opus|wav|flac)$/i;
 const CONNECT_TIMEOUT = 25000;
+// A live channel or station that drops is connected again: at once, then with growing waits (seconds), and in the end
+// not any more. The desktop app does the same (LiveWatch.cs).
+const WAITS = [0, 2, 4, 8, 15], MOST_TRIES = 12, FROZEN = 12000, REOPEN = 20000;
+/** Live channels and stations; not a recording that a playlist lists among its channels. */
+export const isLiveItem = (item) => item.kind === "Radio" || item.kind === "Live TV" && !/\.(mp4|m4v|mkv|avi|mov|webm|wmv)$/i.test(String(item.url).split(/[?#]/)[0]);
 
 // Every track gets a name, and repeated names are numbered so each can be told apart (and remembered).
 function named(tracks) {
@@ -29,7 +34,7 @@ export class Player {
   }
   listen(video) {
     for (const event of ["playing", "pause", "waiting", "timeupdate", "durationchange", "ended", "loadedmetadata"])
-      video.addEventListener(event, () => { if (video !== this.video) return; if (event === "playing") this.connected(); this.onChange?.(event); });
+      video.addEventListener(event, () => { if (video !== this.video) return; if (event === "playing") this.connected(); if (event === "ended" && this.canReconnect) { this.drop(); return; } this.onChange?.(event); });
     video.addEventListener("error", () => {
       // Only errors for the address the current native attempt set; a replaced source can still report late.
       if (video === this.video && this.engine?.src && video.error && video.getAttribute("src") === this.engine.src) this.fail(this.generation, "media error");
@@ -45,10 +50,11 @@ export class Player {
   get ended() { return this.video.ended; }
 
   /** Starts a stream. startAtMs seeks there once the stream is ready and seekable (resume). */
-  async play(url, { radio = false, startAtMs = 0 } = {}) {
+  async play(url, { radio = false, startAtMs = 0, live = false } = {}) {
     this.stop();
     const generation = ++this.generation;
     this.held = false;
+    this.keep = live; this.wasUp = false; this.tries = 0;
     this.url = url; this.pendingSeek = startAtMs > 0 ? startAtMs : null; this.seekDeadline = Date.now() + 40000;
     this.setState("connecting", "");
     let plan = await this.plan(url, radio);
@@ -97,7 +103,32 @@ export class Player {
     } catch { this.fail(generation, "start"); }
   }
 
-  fail(generation, _reason) { if (generation === this.generation && this.state !== "error") this.next(generation); }
+  fail(generation, _reason) {
+    if (generation !== this.generation || this.state === "error") return;
+    if (this.canReconnect) this.drop(); else this.next(generation);
+  }
+
+  // ---- Live: connecting again. Only for something that has played; the way that worked is used again.
+  get canReconnect() { return !!this.keep && !!this.wasUp; }
+  drop() {
+    const generation = ++this.generation; clearTimeout(this.retryTimer);
+    this.teardown();
+    if (this.held) { this.reconnecting = false; this.restart = true; this.setState("paused", ""); return; } // Play connects it again
+    if (++this.tries > MOST_TRIES) { this.reconnecting = false; this.setState("error", "The channel dropped and didn't come back. Press Play to try again."); return; }
+    this.reconnecting = true; this.setState("connecting", "");
+    this.retryTimer = setTimeout(() => this.reopen(generation), (WAITS[this.tries - 1] ?? 30) * 1000);
+  }
+  reopen(generation) {
+    if (generation !== this.generation) return;
+    this.step--; this.next(generation);
+    this.retryTimer = setTimeout(() => { if (generation === this.generation && this.reconnecting) this.drop(); }, REOPEN);
+  }
+  /** On a timer: something live whose position stands still has dropped, even if nothing said so. */
+  watch() {
+    const now = Date.now(), at = this.video.currentTime, gap = now - (this.watchedAt ?? 0); this.watchedAt = now;
+    if (!this.canReconnect || this.state !== "playing" || this.held || this.video.paused || at !== this.lastAt || gap > 5000) { this.lastAt = at; this.movedAt = now; if (this.tries && this.state === "playing" && now - this.upAt > 30000) this.tries = 0; return; }
+    if (now - this.movedAt > FROZEN) this.drop();
+  }
 
   startNative(generation, src) {
     this.engine.src = src;
@@ -153,11 +184,13 @@ export class Player {
   connected() {
     clearTimeout(this.connectTimer);
     if (this.held) { this.video.pause(); return; }
+    if (!this.wasUp || this.reconnecting) { this.wasUp = true; this.upAt = this.movedAt = Date.now(); this.reconnecting = false; clearTimeout(this.retryTimer); }
     if (this.state !== "playing") this.setState("playing", "");
   }
 
   /** Called on a timer: applies a pending resume position once the stream can seek. */
   tick() {
+    this.watch();
     if (this.pendingSeek == null) return null;
     if (this.playing && this.seekable && this.durationMs > this.pendingSeek) { this.video.currentTime = this.pendingSeek / 1000; this.pendingSeek = null; }
     else if (Date.now() > this.seekDeadline && !this.held) { this.pendingSeek = null; return "This stream could not seek to its saved position"; }
@@ -166,6 +199,8 @@ export class Player {
 
   togglePause() {
     if (this.state === "error" || this.state === "idle") return false;
+    if (this.restart) { this.restart = this.held = false; this.tries = 0; this.drop(); return true; }
+    if (this.reconnecting) { this.held = true; this.drop(); return true; }
     // While connecting, the element can say it is paused although it is about to play: that press is a pause.
     if (this.held || this.video.ended || this.video.paused && this.state !== "connecting") { this.held = false; this.kick(this.generation); }
     else {
@@ -217,5 +252,5 @@ export class Player {
     this.video.removeAttribute("src");
     this.video.load();
   }
-  stop() { this.generation++; this.teardown(); this.pendingSeek = null; this.state = "idle"; this.message = ""; }
+  stop() { this.generation++; clearTimeout(this.retryTimer); this.keep = this.wasUp = this.reconnecting = this.restart = false; this.teardown(); this.pendingSeek = null; this.state = "idle"; this.message = ""; }
 }
