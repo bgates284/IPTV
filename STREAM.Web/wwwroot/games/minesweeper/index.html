@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Minesweeper</title>
+<!-- Minesweeper: a page of its own, shared by the web app (in an iframe) and the desktop app (in WebView2).
+     Query: accent=RRGGBB (theme colour), best=N (best score kept by the host). -->
+<style>
+  :root { --accent: #00f2fe; --bg: #0f111a; --panel: #1a1d2b; --raised: #262a3c; --muted: #9298b0; --bad: #ff5a52; --good: #5fe39a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: #fff; font: 15px/1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+  button { font: 600 15px "Segoe UI", system-ui, sans-serif; color: #fff; background: var(--raised); border: 0; border-radius: 12px; min-height: 44px; padding: 0 16px; cursor: pointer; touch-action: manipulation; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button.main, button[aria-pressed=true] { background: var(--accent); color: #0b0d16; }
+  #game { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 10px; padding: calc(12px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); }
+  #bar { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; }
+  .stat { min-width: 92px; height: 44px; padding: 0 14px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 12px; background: var(--panel); font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat svg { width: 18px; height: 18px; }
+  #face { width: 52px; padding: 0; font-size: 24px; }
+  #flagmode { display: none; }
+  .touch #flagmode { display: block; }
+  #leave { display: none; }
+  #field { flex: 1; min-height: 0; min-width: 0; position: relative; }
+  #board { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+  #foot { flex: none; min-height: 48px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px; text-align: center; color: var(--muted); font-size: 14px; }
+  #foot b { color: #fff; font-size: 17px; } #foot.won b { color: var(--good); } #foot.lost b { color: var(--bad); }
+  #card { position: absolute; inset: 0; overflow-y: auto; display: grid; place-content: safe center; justify-items: center; text-align: center; padding: 20px; background: rgba(10, 12, 20, 0.94); }
+  #card h1 { margin: 0; font-size: clamp(34px, 7vw, 56px); line-height: 1.1; font-weight: 800; }
+  #card p { margin: 8px 0 0; max-width: 560px; color: #d5d9e8; font-size: 16px; }
+  #levels { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin: 22px 0 16px; }
+  #levels button { width: 168px; padding: 14px 12px; display: flex; flex-direction: column; align-items: center; gap: 3px; background: var(--panel); border: 3px solid transparent; border-radius: 16px; }
+  #levels button.on { border-color: var(--accent); background: var(--raised); }
+  #levels b { font-size: 20px; } #levels span { color: var(--muted); font-weight: 400; font-size: 14px; } #levels i { font-style: normal; color: var(--accent); font-size: 14px; }
+  .keys { display: grid; grid-template-columns: max-content minmax(0, auto); gap: 3px 16px; text-align: left; font-size: 14px; color: #c3c8d9; }
+  .keys b { color: #fff; }
+  .touch .mouse, html:not(.touch) .finger { display: none; }
+  .row { display: flex; gap: 10px; justify-content: center; margin-top: 18px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 460px) { #bar { gap: 6px; } .stat { min-width: 0; padding: 0 10px; font-size: 17px; gap: 6px; } #bar button { padding: 0 11px; } #face { width: 44px; padding: 0 !important; } #levels { gap: 8px; margin: 14px 0; } #levels button { width: 100%; min-width: 250px; padding: 9px; } }
+  /* A phone on its side: the counters stand beside the board, which gets the whole height. */
+  @media (orientation: landscape) and (max-height: 520px) {
+    #game { flex-direction: row; gap: 10px; padding-top: 8px; padding-bottom: 8px; } #bar { flex-direction: column; width: 104px; gap: 6px; justify-content: flex-start; } #bar > * { width: 100% !important; min-height: 38px; height: 38px; }
+    .touch.framed #leave { display: block; } /* the app hides its own bar here */
+    #foot { width: 112px; flex-direction: column; flex-wrap: nowrap; } #card h1 { font-size: 30px; } #card p { font-size: 14px; margin-top: 2px; } #levels { flex-wrap: nowrap; margin: 10px 0; } #levels button { width: 150px; min-width: 0; padding: 7px; } .row { margin-top: 10px; } .keys { font-size: 13px; }
+  }
+</style>
+</head>
+<body>
+<div id="game">
+  <div id="bar">
+    <button id="leave" type="button">‹ Games</button>
+    <div class="stat" aria-label="Mines left"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2v16" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/><path d="M7 3l9 4-9 4z" fill="#ff5a52"/></svg><span id="left">10</span></div>
+    <button id="face" type="button" title="New board (N)" aria-label="New board">🙂</button>
+    <div class="stat" id="time" aria-label="Time">0:00</div>
+    <button id="hint" type="button" title="Hint (H)">Hint</button>
+    <button id="flagmode" type="button" aria-pressed="false">Flag</button>
+  </div>
+  <div id="field"><canvas id="board" tabindex="0" aria-label="Minesweeper board"></canvas></div>
+  <div id="foot" role="status"></div>
+</div>
+<div id="card">
+  <h1 id="card-title">Minesweeper</h1>
+  <p id="card-line">Clear every square that isn't a mine. A number says how many mines touch it.</p>
+  <div id="levels"></div>
+  <div class="keys mouse" id="keys-mouse">
+    <b>Click</b><span>Dig. On a number with enough flags, digs the squares around it</span>
+    <b>Right-click</b><span>Plant or lift a flag</span>
+    <b>Keyboard</b><span>Arrows move, Space digs, F flags, H hint, N new board, P pause, M sound</span>
+    <b>Controller</b><span>Stick or D-pad moves, Ⓐ digs, Ⓑ or Ⓧ flags, Ⓨ hint, Start pauses</span>
+  </div>
+  <div class="keys finger" id="keys-touch">
+    <b>Tap</b><span>Dig. On a number with enough flags, digs the squares around it</span>
+    <b>Hold</b><span>Plant or lift a flag</span>
+    <b>Flag button</b><span>Swaps the two: tap flags, hold digs</span>
+  </div>
+  <div class="row"><button id="go" class="main" type="button">Play</button><button id="quit" type="button">Choose a size</button></div>
+</div>
+<script type="module" src="game.js"></script>
+</body>
+</html>

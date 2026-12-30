@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Nintendo</title>
 <!-- Console and arcade games from the PC's own Games folder (system=snes for one console, system=all to choose one): its own page, shared by the web app (in an iframe) and the desktop app
      (in WebView2), like the 3D games. Query: accent=RRGGBB (theme colour). The emulator is in vendor (see its README). -->
@@ -48,6 +48,10 @@
   #play { position: absolute; inset: 0; background: #000; }
   #screen { position: absolute; inset: 0; }
   .touch #screen { bottom: 200px; }
+  /* A phone on its side: the picture takes the middle, with the buttons either side of it. */
+  @media (orientation: landscape) and (max-height: 520px) { .touch #screen { inset: 0 150px 0 172px; } .touch #hint { display: none; }
+    #touch b[data-button=menu], #touch b[data-button=select], #touch b[data-button=start] { bottom: calc(100vh - 52px) !important; }
+    #touch b[data-button=menu] { left: 14px !important; right: auto !important; } #touch b[data-button=select] { left: auto !important; right: 78px !important; } #touch b[data-button=start] { left: auto !important; right: 14px !important; } }
   #screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; image-rendering: pixelated; }
   #hint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: 94%; padding: 8px 14px; border-radius: 10px; background: rgba(0, 0, 0, .78); font-size: 14px; transition: opacity .4s; pointer-events: none; text-align: center; }
   #veil { position: absolute; inset: 0; display: grid; place-content: center; background: rgba(5, 6, 12, .78); z-index: 5; }

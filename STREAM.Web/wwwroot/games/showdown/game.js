@@ -14,6 +14,7 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { Reflector } from "three/addons/objects/Reflector.js";
 import { createPads } from "../shared/pads.js";
+import { TOUCH, tallFov, touchControls } from "../shared/touch.js";
 
 const $ = (id) => document.getElementById(id);
 const rand = Math.random, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -732,8 +733,8 @@ function knockOut(f, o) {
     S.sub = "finish"; S.subT = 0; S.finisher = { by: f, on: o, go: false };
     S.slow = 0.6; sfx.ko(); sfx.say("Finish it!");
     const human = !S.demo && (f === S.you || f === S.you2), who = f === S.you ? 1 : 2;
-    showBanner("FINISH IT!", !human ? "" : S.versus ? `Player ${who}: special for the showstopper` : "Press L (or →L, or Ⓨ) for the showstopper", "danger", 2.2);
-    if (human) $("prompt").hidden = false, $("prompt").textContent = S.versus ? `PLAYER ${who} · SPECIAL` : "PRESS L";
+    showBanner("FINISH IT!", !human ? "" : S.versus ? `Player ${who}: special for the showstopper` : TOUCH ? "Press Special for the showstopper" : "Press L (or →L, or Ⓨ) for the showstopper", "danger", 2.2);
+    if (human) $("prompt").hidden = false, $("prompt").textContent = S.versus ? `PLAYER ${who} · SPECIAL` : TOUCH ? "PRESS SPECIAL" : "PRESS L";
     return;
   }
   o.st = "fly"; o.t = 0; o.once("fly", 0.02, 1.0, 0.06); o.lastRoot = o.rootAt("fly", o.ct); o.face = -f.face; o.juggles = 9;
@@ -1094,7 +1095,7 @@ function syncWorld(dt, real, time) {
   const [a, b] = S.f;
   let pos = tv.set(0, 40, 260), look = p3.set(0, 26, 0);
   if (S.phase === "select" && a) {
-    pos.set(a.x + 34, 34, 120); look.set(a.x + 34, 28, 0);
+    const narrow = camera.aspect < 0.9; pos.set(a.x + (narrow ? 0 : 34), narrow ? 26 : 34, narrow ? 135 : 120); look.set(a.x + (narrow ? 0 : 34), narrow ? 6 : 28, 0);
   } else if (a && b) {
     const mid = (a.x + b.x) / 2, sep = Math.abs(a.x - b.x), dist = clamp(sep * 0.8 + 112, 150, 300);
     pos.set(mid, 30 + dist * 0.06, dist); look.set(mid, 27, 0);
@@ -1452,13 +1453,26 @@ function pollPad() {
 }
 canvas.addEventListener("pointerdown", () => { canvas.focus(); sfx.ensure(); if (S.phase === "title") openSelect(); });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+if (TOUCH) document.querySelector("#select .help").textContent = "Tap a fighter to look, tap again to fight";
+$("leave").addEventListener("click", () => tell({ type: "back" }));
+let upWas = false;
+touchControls({
+  phase: () => S.phase === "fight" ? "play" : S.phase === "title" ? "ready" : "", pause, back: () => tell({ type: "back" }), wide: true,
+  help: [["Left thumb", "Walk, crouch and jump"], ["Punch, Kick", "Tap in a row for a chain. Down + Punch is an uppercut, down + Kick a sweep"], ["Special", "An energy shot; with forward, a dash attack"], ["Block", "Hold. Add down to block sweeps"], ["Overdrive", "Lights up when your meter is full"]],
+  stick: (x, y) => { const h = held[0], up = y < -0.6; h.left = x < -0.4; h.right = x > 0.4; h.down = y > 0.5; h.up = up; if (up && !upWas && S.phase === "fight" && S.you) S.you.in.jump = true; upWas = up; },
+  buttons: [
+    { label: "Punch", at: [92, 14], size: 70, down: () => playerPress(0, "punch") }, { label: "Kick", at: [14, 30], size: 70, down: () => playerPress(0, "kick") },
+    { label: "Special", at: [22, 112], size: 66, down: () => playerPress(0, "special"), hot: () => S.sub === "finish" }, { label: "Block", at: [104, 96], size: 66, down: () => { held[0].block = true; }, up: () => { held[0].block = false; } },
+    { label: "Over-\ndrive", at: [28, 190], size: 60, down: () => { if (S.you) overdrive(S.you); }, show: () => (S.you?.meter ?? 0) >= 100, hot: () => true }],
+});
 addEventListener("blur", () => pause());
 document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
 
+const baseFov = camera.fov;
 function resize() {
   const w = innerWidth, hh = innerHeight;
   renderer.setSize(w, hh, false); composer.setSize(w, hh); bloom.resolution.set(w, hh);
-  camera.aspect = w / hh; camera.updateProjectionMatrix();
+  camera.aspect = w / hh; camera.fov = tallFov(baseFov, camera.aspect, 1.25, 74); camera.updateProjectionMatrix();
 }
 addEventListener("resize", resize);
 resize();

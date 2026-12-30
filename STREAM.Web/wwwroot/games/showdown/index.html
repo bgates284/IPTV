@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Showdown</title>
 <!-- Showdown: a one-on-one 3D fighting game with Mixamo fighters. Its own page, shared by the web app (in an iframe)
      and the desktop app (in WebView2), like Still Life, whose copy of three.js it uses.
@@ -118,6 +118,17 @@
   @media (max-height: 820px) { #logo { width: min(440px, 66vw); } #card .keys { font-size: 12px; gap: 1px 12px; margin-top: 6px; } #card p { font-size: 15px; } #card button { margin-top: 10px; } #banner b { font-size: 64px; } }
   @media (max-height: 640px) { #card .keys { display: none; } }
   [hidden] { display: none !important; }
+  #leave { display: none; }
+  html.touch #leave { display: block; position: absolute; left: calc(12px + env(safe-area-inset-left)); top: calc(12px + env(safe-area-inset-top)); min-height: 40px; padding: 0 16px; border: 0; border-radius: 12px; background: rgba(255, 255, 255, 0.16); color: #fff; font: 700 14px "Segoe UI", system-ui, sans-serif; pointer-events: auto; }
+  html.touch #info .specials { display: none; }
+  html.touch #roster { gap: 6px; bottom: calc(14px + env(safe-area-inset-bottom)); }
+  html.touch .pick { width: 78px; padding: 7px 3px 6px; } html.touch .pick .em { width: 36px; height: 36px; font-size: 19px; margin-bottom: 3px; } html.touch .pick small { display: none; } html.touch .pick b { letter-spacing: 1px; font-size: 12px; }
+  html.touch #vs .n { font-size: min(64px, 9vw); padding: 0 4vw; letter-spacing: 1px; } html.touch #vs .n small { font-size: 12px; letter-spacing: 1px; } html.touch #vs .x { font-size: min(90px, 13vw); }
+  html.touch #hud { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; } html.touch #mid { min-width: 64px; }
+  html.touch .combo { top: 84px; font-size: 22px; } html.touch #banner b { font-size: min(52px, 12vw); }
+  @media (max-height: 480px) { html.touch #select h2 { font-size: 20px; top: 18px; } html.touch #select .help { top: 46px; } html.touch #info { top: 72px; right: calc(16px + env(safe-area-inset-right)); transform: none; padding: 10px 16px; width: 270px; } html.touch #info h3 { font-size: 24px; } html.touch #info p { display: none; } html.touch #info .style { margin: 2px 0 6px; } }
+  @media (max-width: 600px) { html.touch #select h2 { top: 66px; font-size: 21px; letter-spacing: 2px; } html.touch #select .help { top: 96px; letter-spacing: 0; } html.touch #info { top: auto; bottom: calc(196px + env(safe-area-inset-bottom)); left: 16px; right: 16px; width: auto; transform: none; padding: 12px 16px; } html.touch #info h3 { font-size: 28px; } html.touch #info p { margin-bottom: 6px; } html.touch #roster { flex-wrap: wrap; justify-content: center; width: 350px; } html.touch #banner b { letter-spacing: 1px; }
+    html.touch .who { font-size: 13px; } html.touch .who small { display: none; } }
 </style>
 </head>
 <body>
@@ -152,6 +163,7 @@
   <div class="at" id="vs-at">FIGHT 1 OF 6</div>
 </div>
 <div id="select" hidden>
+  <button id="leave" type="button">‹ Games</button>
   <h2>CHOOSE YOUR FIGHTER</h2>
   <div id="info">
     <h3 id="info-name">ROOK</h3>
