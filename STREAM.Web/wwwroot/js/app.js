@@ -1161,6 +1161,8 @@ function launchGame(info) {
   $("games-menu-view").hidden = true; $("game-view").hidden = false;
   $("game-title").textContent = info.title; $("game-help").textContent = info.help;
   const frame = $("game-frame"), framed = !!info.page;
+  // On a touch screen a game takes over the whole page (css: body.gaming). The console page keeps the bar with Back in it.
+  document.body.classList.add("gaming"); $("game-view").classList.toggle("console", !!info.page?.includes("nintendo"));
   $("game-canvas").hidden = framed; frame.hidden = !framed; $("touch-controls").hidden = framed;
   if (framed) {
     games.stop(); pageGame = info;
@@ -1171,16 +1173,23 @@ function launchGame(info) {
   pushLayer("game");
 }
 function showGamesMenu() {
-  closeLayer("game"); games.stop();
+  closeLayer("game"); games.stop(); document.body.classList.remove("gaming"); if (document.fullscreenElement === $("game-view")) document.exitFullscreen();
   if (pageGame) { pageGame = null; $("game-frame").src = "about:blank"; $("game-frame").hidden = true; }
   $("game-view").hidden = true; $("games-menu-view").hidden = false; renderGamesMenu(); $("games-menu").focus();
 }
 addEventListener("message", (e) => {
-  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount", "rebound", "showdown", "dead-mile", "nintendo"].includes(e.data?.source) || !pageGame) return;
+  if (e.origin !== location.origin || e.source !== $("game-frame").contentWindow || !["still-life", "headcount", "rebound", "showdown", "dead-mile", "minesweeper", "nintendo"].includes(e.data?.source) || !pageGame) return;
   if (e.data.type === "back") showGamesMenu();
   else if (e.data.type === "score" && Number.isFinite(e.data.score)) submit(pageGame.title, Math.round(e.data.score));
 });
 $("game-back").addEventListener("click", showGamesMenu);
+// Full screen, turned sideways where the phone allows it (an iPhone allows neither).
+$("game-full").hidden = !document.fullscreenEnabled || !matchMedia("(pointer: coarse)").matches;
+$("game-full").addEventListener("click", async () => {
+  if (document.fullscreenElement) { document.exitFullscreen(); return; }
+  try { await $("game-view").requestFullscreen(); if (!/Headcount|Dead Mile|Stackfall|Minesweeper/.test($("game-title").textContent)) await screen.orientation?.lock?.("landscape"); } catch { /* not allowed here */ }
+  (pageGame ? $("game-frame").contentWindow : $("game-canvas"))?.focus();
+});
 
 // ---- Back button ----------------------------------------------------------------------------------------
 // The player, a details page, the episode list, a game and the News folder each add a browser history entry,

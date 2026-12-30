@@ -12,6 +12,7 @@ import { Reflector } from "three/addons/objects/Reflector.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { createPads } from "../shared/pads.js";
+import { tallFov, touchControls } from "../shared/touch.js";
 
 const $ = (id) => document.getElementById(id);
 const rand = Math.random, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -1139,7 +1140,7 @@ function placeCamera(dt, R) {
   camera.lookAt(camLook);
   camera.rotateZ(clamp(-S.vx * 0.00022, -0.06, 0.06));
   S.punch *= Math.exp(-5 * dt);
-  const want = 55 + S.punch + (S.frenzy > 0 ? 3 : 0);
+  const want = tallFov(55, camera.aspect, 0.72, 78) + S.punch + (S.frenzy > 0 ? 3 : 0);
   if (Math.abs(fov - want) > 0.01) { fov = lerp(fov, want, 1 - Math.exp(-10 * dt)); camera.fov = fov; camera.updateProjectionMatrix(); }
   moon.position.set(camPos.x - 260, 700, -S.dist + 260); moon.target.position.set(S.x, 0, -S.dist - 120);
 }
@@ -1267,6 +1268,10 @@ function pollPads() {
   if (S.phase === "paused") { if (p("a") || p("start")) resume(); else if (p("b")) tell({ type: "back" }); return; }
   if (S.phase === "playing" && p("start")) pause();
 }
+touchControls({
+  phase: () => S.phase === "playing" ? "play" : S.phase === "ready" ? "ready" : "", pause, back: () => tell({ type: "back" }), two: { on: () => turns.two, set: setTwo },
+  help: [["Drag", "Steer the squad. It fires by itself"], ["Gates", "Run through the better one; shooting it raises its number"], ["Crates", "Shoot them open for a bigger gun"], ["Saws, turrets", "Dodge them, or shoot them first"]],
+});
 addEventListener("blur", () => pause());
 document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
 

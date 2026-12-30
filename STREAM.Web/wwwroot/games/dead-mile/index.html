@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Dead Mile</title>
 <!-- Dead Mile: a 3D page of its own, shared by the web app (in an iframe) and the desktop app (in WebView2), like
      Headcount. It uses still-life's copy of three.js and the characters in still-life/models and showdown/models.
@@ -66,6 +66,9 @@
   @media (max-height: 700px) { .keys { font-size: 12.5px; gap: 1px 12px; margin-top: 8px; } .screen p { font-size: 15px; margin-top: 8px; } #logo { font-size: clamp(40px, 8vw, 76px); } .buttons { margin-top: 10px; } #choices button { min-height: 196px; } }
   @media (max-width: 620px) { .keys { display: none; } #choices button { width: 150px; min-height: 190px; padding: 10px 8px; } .badge { font-size: 16px; } #score { font-size: 22px; } }
   [hidden] { display: none !important; }
+  html.touch #strike { display: none; }
+  html.touch #banner { bottom: auto; top: 20%; }
+  @media (max-width: 480px) { #bossbar { width: 40vw; letter-spacing: 1px; } html.touch #hud { gap: 8px; } }
 </style>
 </head>
 <body>
@@ -75,7 +78,7 @@
 <div class="layer" id="marks"></div>
 <div id="hud" hidden>
   <div><div id="score">0</div><div id="stage">Mile 1</div></div>
-  <div id="mid"><div id="track"><i></i><b>☠</b></div><div id="bossbar" hidden><span>THE COLOSSUS</span><div><i></i></div></div></div>
+  <div id="mid"><div id="track"><i></i><b>☠</b></div><div id="bossbar" hidden><span><b id="bossname">THE COLOSSUS</b></span><div><i></i></div></div></div>
   <div id="right"><div id="gun">Rifle</div><div id="crew"></div><div id="sound">Sound on · M</div></div>
 </div>
 <div id="strike" hidden><span>Airstrike</span><div><i></i></div></div>

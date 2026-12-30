@@ -321,12 +321,32 @@ body.compact-player #playback { padding: 4px; }
 .card.pressed { transform: scale(.97); }
 .touch-controls { display: none; }
 @media (pointer: coarse) {
-  .touch-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; padding: 10px 4px calc(6px + env(safe-area-inset-bottom)); flex: none; user-select: none; -webkit-user-select: none; }
-  .touch-controls button { min-width: 64px; height: 56px; padding: 0 16px; border: 0; border-radius: 16px; background: var(--raised); font-size: 20px; touch-action: none; }
-  .touch-controls button.wide { min-width: 96px; font-size: 15px; }
+  .touch-controls { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 8px; padding: 10px 6px calc(12px + env(safe-area-inset-bottom)); flex: none; user-select: none; -webkit-user-select: none; }
+  .touch-controls > div { display: flex; flex-wrap: wrap; gap: 8px; }
+  .touch-controls .left { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; }
+  .touch-controls .left [data-key=ArrowUp] { grid-area: 1 / 2; } .touch-controls .left [data-key=ArrowDown] { grid-area: 2 / 2; }
+  .touch-controls .left [data-key=ArrowLeft] { grid-area: 2 / 1; } .touch-controls .left [data-key=ArrowRight] { grid-area: 2 / 3; }
+  .touch-controls .left { grid-column: 1; } .touch-controls .right { grid-column: 3; justify-content: end; } .touch-controls .middle { grid-column: 2; flex-direction: column; align-items: center; }
+  .touch-controls button { min-width: 58px; height: 58px; padding: 0 10px; border: 0; border-radius: 18px; background: var(--raised); font-size: 20px; touch-action: none; }
+  .touch-controls button.wide { min-width: 84px; font-size: 15px; font-weight: 600; }
+  .touch-controls .middle button { height: 40px; font-size: 13px; border-radius: 12px; }
+  .touch-controls .leave { display: none; }
   .touch-controls button.down { background: var(--active); color: var(--accent); }
+  /* A game has the whole screen, and on its side the canvas games' buttons sit either side of the picture. */
+  body.gaming #game-view { position: fixed; inset: 0; z-index: 30; background: var(--bg); padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  body.gaming #game-frame { border-radius: 0; }
+  #game-title { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  body.gaming #game-canvas { min-height: 120px; }
   #game-help, .hint { display: none; }
   input[type=range] { height: 36px; }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 520px) {
+  body.gaming #game-view:not(.console) .game-header { display: none; }
+  body.gaming .touch-controls { position: absolute; inset: 0; pointer-events: none; padding: 10px calc(10px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
+  body.gaming .touch-controls button { pointer-events: auto; opacity: .88; }
+  .touch-controls .left button { min-width: 48px; width: 48px; padding: 0; } .touch-controls .right { max-width: 96px; justify-self: end; }
+  .touch-controls .middle { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); align-items: flex-start; } .touch-controls .leave { display: block; }
 }
 
 @media (max-width: 640px) {

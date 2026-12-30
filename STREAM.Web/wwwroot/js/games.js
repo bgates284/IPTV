@@ -57,6 +57,8 @@ class Game {
   key() { }
   key2() { }
   pointer() { }
+  /** A finger on the canvas, sliding: only touch, never the mouse. */
+  drag() { }
   /** Ends the game. Best scores are kept for one player only. */
   endGame() { this.phase = "over"; this.newBest = !this.two && submit(this.title, this.score); this.releasePads(); }
   begin() { this.score = 0; this.newBest = false; this.restart(); this.phase = "playing"; this.padHeld = null; }
@@ -127,17 +129,20 @@ class Game {
     fillRound(g, 0, 0, w, h, 18, `rgba(10,12,20,${(this.phase === "paused" ? 150 : 185) / 255})`);
     const mid = h / 2, pads = this.pads > 0;
     const heading = this.phase === "ready" ? this.title : this.phase === "paused" ? "Paused" : this.overTitle;
-    const line = this.phase === "ready" ? (pads ? "Press Space or Ⓐ to start" : "Press Space to start")
+    const line = TOUCH && this.phase !== "over" ? (this.phase === "ready" ? "Tap to start" : "Tap to carry on") : this.phase === "ready" ? (pads ? "Press Space or Ⓐ to start" : "Press Space to start")
       : this.phase === "paused" ? (pads ? "Press P or Ⓐ to resume   ·   Ⓑ  back to Games" : "Press P to resume")
       : (this.newBest ? "New best!   ·   " : "") + this.scoreLine;
-    const hint = this.phase === "over" ? (pads ? "Press Space or Ⓐ to play again" : "Press Space to play again") : this.phase === "ready" && !this.two && best(this.title) > 0 ? `Best ${fmt(best(this.title))}` : "";
-    say(g, heading, 40, true, WHITE, mid - 60, w);
-    say(g, line, 18, false, this.newBest && this.phase === "over" ? accent() : [210, 214, 228], mid + 2, w);
-    say(g, hint, 14, false, muted(), mid + 40, w);
-    if (this.phase === "ready" || this.phase === "over") {
-      const who = this.two ? `2 players, ${this.twoMode}  ·  P2: controller 2, or W A S D + F G  ·  1 for one player`
+    const hint = this.phase === "over" ? TOUCH ? "Tap to play again" : (pads ? "Press Space or Ⓐ to play again" : "Press Space to play again") : this.phase === "ready" && !this.two && best(this.title) > 0 ? `Best ${fmt(best(this.title))}` : "";
+    // A phone held upright shows a wide game small: bigger words, and the way to a bigger picture.
+    const small = TOUCH && w > 500 && innerHeight > innerWidth, k = small ? 1.7 : 1;
+    say(g, heading, 40 * k, true, WHITE, mid - 60 * k, w);
+    if (small && this.phase === "ready") say(g, "Turn your phone sideways for a bigger picture", 24, false, muted(), h - 56, w);
+    say(g, line, 18 * k, false, this.newBest && this.phase === "over" ? accent() : [210, 214, 228], mid + 2, w);
+    say(g, hint, 14 * k, false, muted(), mid + 40 * k, w);
+    if ((this.phase === "ready" || this.phase === "over") && (!TOUCH || this.pads > 1 || this.two)) {
+      const who = TOUCH && !this.pads ? "2 players: each slides a finger on their own side" : this.two ? `2 players, ${this.twoMode}  ·  P2: controller 2, or W A S D + F G  ·  1 for one player`
         : this.pads > 1 ? "Player 2: press Ⓐ on controller 2, or press 2" : "Press 2 for two players";
-      say(g, who, 13, false, this.two ? P2 : muted(), mid + 70, w);
+      say(g, who, 13 * k, false, this.two ? P2 : muted(), mid + 70 * k, w);
     }
   }
 }
@@ -153,6 +158,8 @@ class Rally extends Game {
   serve(dir) { this.bx = 400; this.by = 250; this.rally = 0; this.delay = 0.9; const a = rand() * 0.8 - 0.4; this.vx = dir * 380 * Math.cos(a); this.vy = 380 * Math.sin(a); }
   key(k, d) { if (k === "ArrowUp" || k === "w") this.up = d; if (k === "ArrowDown" || k === "s") this.down = d; }
   key2(k, d) { if (k === "ArrowUp") this.up2 = d; if (k === "ArrowDown") this.down2 = d; }
+  // By touch the paddle goes where the finger is; two players each have a half of the screen.
+  drag(x, y) { if (this.phase !== "playing") return; const at = clamp(y - 46, 10, 398); if (this.two && x > 400) this.cy = at; else this.py = at; }
   step(dt) {
     const W = 800, H = 500, PW = 12, PH = 92, B = 12;
     this.py = clamp(this.py + ((this.down ? 1 : 0) - (this.up ? 1 : 0)) * 560 * dt, 10, H - PH - 10);
@@ -1061,21 +1068,40 @@ const DeadMile = {
   },
 };
 
+// MINESWEEPER — a page of its own (games/minesweeper, also used by the desktop app); this draws its menu tile.
+const Minesweeper = {
+  // "." covered, "F" flag, "*" mine, "0" to "8" open
+  rows: ["..1111F.", "..1F1111", "F.211000", ".*100011", "..10001F"],
+  preview(g, r) {
+    const colors = ["", "#5cb3ff", "#5fe39a", "#ff7d76"], n = this.rows[0].length, c = Math.max(r.w / n, r.h / this.rows.length), x0 = r.x + (r.w - c * n) / 2, y0 = r.y + (r.h - c * this.rows.length) / 2;
+    g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip(); g.fillStyle = "#0f111a"; g.fillRect(r.x, r.y, r.w, r.h);
+    this.rows.forEach((row, j) => [...row].forEach((k, i) => {
+      const x = x0 + i * c, y = y0 + j * c, cx = x + c / 2, cy = y + c / 2, num = +k;
+      fillRound(g, x + 1, y + 1, c - 2, c - 2, c * 0.17, k === "*" ? "#ff4038" : k === "." || k === "F" ? "#454d72" : "#171a27");
+      if (num) say(g, k, c * 0.62, true, colors[num], y + c * 0.06, c, x);
+      if (k === "F") { g.fillStyle = "#fff"; g.fillRect(cx - c * 0.2, cy - c * 0.3, c * 0.08, c * 0.6); g.fillStyle = "#ff5a52"; poly(g, [[cx - c * 0.12, cy - c * 0.32], [cx + c * 0.3, cy - c * 0.12], [cx - c * 0.12, cy + c * 0.08]]); g.fill(); }
+      if (k === "*") { g.fillStyle = g.strokeStyle = "#0b0d16"; g.lineWidth = c * 0.07; for (let a = 0; a < 4; a++) { const dx = Math.cos(a * Math.PI / 4) * c * 0.31, dy = Math.sin(a * Math.PI / 4) * c * 0.31; g.beginPath(); g.moveTo(cx - dx, cy - dy); g.lineTo(cx + dx, cy + dy); g.stroke(); } g.beginPath(); g.arc(cx, cy, c * 0.22, 0, 7); g.fill(); }
+    }));
+    g.restore();
+  },
+};
+
 export const BUILT_SECTION = "Made for STREAM", CONSOLES_SECTION = "Consoles";
 export const GAMES = [
-  { title: "Rally", tagline: "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", help: "↑ ↓  move   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W S", touch: [["▲", "ArrowUp"], ["▼", "ArrowDown"]], create: () => new Rally(), preview: Rally.preview },
-  { title: "Stackfall", tagline: "Rotate and drop falling blocks to clear full rows. It gets faster every level.", help: "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): D-pad move, Ⓐ rotate, Ⓧ drop   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D, F rotate, H drop", touch: [["◀", "ArrowLeft"], ["⟳", "ArrowUp"], ["▼", "ArrowDown"], ["▶", "ArrowRight"], ["Drop", " "]], create: () => new Stackfall(), preview: Stackfall.preview },
+  { title: "Rally", tagline: "A fast paddle duel against the computer. The ball speeds up with every hit. First to 7 wins.", help: "↑ ↓  move   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W S", touch: [["▲", "ArrowUp"], ["▼", "ArrowDown"]], touchTwo: true, create: () => new Rally(), preview: Rally.preview },
+  { title: "Stackfall", tagline: "Rotate and drop falling blocks to clear full rows. It gets faster every level.", help: "← →  move   ·   ↑  rotate   ·   ↓  faster   ·   Space  drop   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): D-pad move, Ⓐ rotate, Ⓧ drop   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D, F rotate, H drop", touch: [["◀", "ArrowLeft"], ["⟳", "ArrowUp", "r"], ["▼", "ArrowDown"], ["▶", "ArrowRight"], ["Drop", " "]], create: () => new Stackfall(), preview: Stackfall.preview },
   { title: "Signal Orbit", tagline: "Orbit the broadcast tower, hop between rings, catch signals and dodge the static.", help: "↑ ↓  change ring   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): ↑ or Ⓐ out, ↓ or Ⓑ in   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W out, S in", touch: [["▼ In", "ArrowDown"], ["▲ Out", "ArrowUp"]], create: () => new SignalOrbit(), preview: SignalOrbit.preview },
   { title: "Coil", tagline: "Steer a growing line of light to eat signals. Golden bonuses are worth more the faster you reach them.", help: "Arrows  steer   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): stick or D-pad   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W A S D", touch: [["◀", "ArrowLeft"], ["▲", "ArrowUp"], ["▼", "ArrowDown"], ["▶", "ArrowRight"]], swipe: true, create: () => new Coil(), preview: Coil.preview },
-  { title: "Shatter", tagline: "Break every brick with the ball. Tough bricks take two hits; catch falling power-ups.", help: "← →  or mouse  move   ·   Space  launch   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): ← → move, Ⓐ launch   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard A D, F launch", touch: [["◀", "ArrowLeft"], ["Launch", " "], ["▶", "ArrowRight"]], create: () => new Shatter(), preview: Shatter.preview },
-  { title: "Drift", tagline: "Fly through a field of rocks and blast them apart. Big rocks split into faster small ones.", help: "← →  turn   ·   ↑  thrust   ·   Space  fire   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): ← → turn, ↑ or Ⓑ thrust, Ⓐ fire   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard A D turn, W thrust, F fire", touch: [["⟲", "ArrowLeft"], ["⟳", "ArrowRight"], ["Thrust", "ArrowUp"], ["Fire", " "]], create: () => new Drift(), preview: Drift.preview },
+  { title: "Shatter", tagline: "Break every brick with the ball. Tough bricks take two hits; catch falling power-ups.", help: "← →  or mouse  move   ·   Space  launch   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): ← → move, Ⓐ launch   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard A D, F launch", touch: [["◀", "ArrowLeft"], ["Launch", " "], ["▶", "ArrowRight", "r"]], create: () => new Shatter(), preview: Shatter.preview },
+  { title: "Drift", tagline: "Fly through a field of rocks and blast them apart. Big rocks split into faster small ones.", help: "← →  turn   ·   ↑  thrust   ·   Space  fire   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): ← → turn, ↑ or Ⓑ thrust, Ⓐ fire   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard A D turn, W thrust, F fire", touch: [["⟲", "ArrowLeft"], ["⟳", "ArrowRight"], ["Thrust", "ArrowUp", "r"], ["Fire", " "]], create: () => new Drift(), preview: Drift.preview },
   { title: "Nightline", tagline: "Run the rooftops of a city at night. Jump the gaps, double-jump in the air, dodge vents, grab signals.", help: "Space or ↑  jump (twice to double-jump)   ·   P  pause   ·   Esc  back   ·   Start pause, Ⓑ back\nController (Start + ⋯ together leave the game): Ⓐ jump   ·   2 players: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard W or F jump", touch: [["Jump", " "]], tap: " ", create: () => new Nightline(), preview: Nightline.preview },
-  // Still Life, Headcount, Rebound, Showdown and Dead Mile are pages of their own (3D), shown in a frame instead of on the shared canvas.
+  // Still Life, Headcount, Rebound, Showdown and Dead Mile (3D) and Minesweeper are pages of their own, shown in a frame instead of on the shared canvas.
   { title: "Still Life", tagline: "Time moves only when you move. Freeze, read the bullets in the air, then clear each room. Throw an empty gun to stun.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  shoot   ·   Right-click or Q  throw   ·   E  swap gun   ·   V  view: overhead, first or third person (the mouse looks around)   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): left stick move, right stick aim, Ⓐ shoot, Ⓑ throw, Ⓧ swap, ⋯ view   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", page: "games/still-life/index.html", preview: StillLife.preview },
   { title: "Headcount", tagline: "Lead a squad down a neon city road at night. Run through the better gates, shoot crates for bigger guns, grab power-ups, dodge saws and turrets, then take down the Warden.", help: "← →  or mouse  steer (drag on a touch screen)   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick steer, Start pause, Ⓑ back   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", page: "games/headcount/index.html", preview: Headcount.preview },
   { title: "Rebound", tagline: "Neon dodgeball against the Vanguard. Hit them to knock them out, catch their throws to bring a teammate back, block with a ball and charge up a power shot. Win two rounds to take each match.", help: "WASD or arrows  move   ·   Mouse  aim   ·   Click  throw (hold to power up)   ·   Space or right-click  catch or block   ·   Shift  dodge   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick move, Ⓐ throw (hold), Ⓑ catch, Ⓧ dodge   ·   2 players together: Player 2 presses Ⓐ or 2 on the start screen; on the keyboard arrows, , catch, . throw, / dodge", page: "games/rebound/index.html", preview: Rebound.preview },
   { title: "Showdown", tagline: "A one-on-one fighting game in a temple courtyard at night. Pick from six fighters, chain punches and kicks, throw specials, then climb the ladder to Goliath. Win the fight and finish it in style.", help: "A D or ← →  walk   ·   W or ↑  jump   ·   S or ↓  crouch   ·   J  punch   ·   K  kick   ·   L  special (→ L dash attack)   ·   Space  block (time it to parry)   ·   U  Overdrive   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick move, Ⓧ punch, Ⓐ kick, Ⓨ special, R2 Overdrive   ·   2 players (versus): Player 2 presses Ⓐ or 2 on the title screen", page: "games/showdown/index.html", preview: Showdown.preview },
-  { title: "Dead Mile", tagline: "The highway out of a dead city is two lanes wide: the horde fills one, reinforcements line the other. Grow the squad, break crates for bigger guns, hire specialists and bring down the Colossus at the end of every mile.", help: "← →  or mouse  steer (drag on a touch screen)   ·   ↑  push forward   ·   Space or right-click  airstrike   ·   U  upgrades (start screen)   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick or D-pad steer, up or Ⓐ push, Ⓧ airstrike, Start pause, Ⓑ back   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", page: "games/dead-mile/index.html", preview: DeadMile.preview },
+  { title: "Dead Mile", tagline: "The highway out of a dead city is two lanes wide: the horde fills one, reinforcements line the other. Grow the squad, break crates for bigger guns, hire specialists and beat the boss waiting at the end of every mile.", help: "← →  or mouse  steer (drag on a touch screen)   ·   ↑  push forward   ·   Space or right-click  airstrike   ·   U  upgrades (start screen)   ·   P  pause   ·   Esc  back\nController (Start + ⋯ together leave the game): stick or D-pad steer, up or Ⓐ push, Ⓧ airstrike, Start pause, Ⓑ back   ·   2 players take turns: Player 2 presses Ⓐ or 2 on the start screen", page: "games/dead-mile/index.html", preview: DeadMile.preview },
+  { title: "Minesweeper", tagline: "Clear the field without setting off a mine. Three sizes, a safe first dig, and boards you can work out without guessing.", help: "Click  dig   ·   Right-click  flag   ·   Click a number with enough flags to dig around it   ·   H  hint   ·   N  new board   ·   P  pause   ·   Esc  back\nKeys: arrows move, Space digs, F flags   ·   Controller (Start + ⋯ together leave the game): stick or D-pad move, Ⓐ dig, Ⓑ or Ⓧ flag, Ⓨ hint, Start pause", page: "games/minesweeper/index.html", preview: (g, r) => Minesweeper.preview(g, r) },
 ];
 
 for (const game of GAMES) game.section = BUILT_SECTION;
@@ -1125,6 +1151,8 @@ function consolePicture(c) {
 }
 
 
+/** True where a finger is the main pointer: the games say "tap", and show on-screen buttons. */
+const TOUCH = matchMedia("(pointer: coarse)").matches;
 /** Runs one game on a canvas: ~60 fps, scaled to fit, paused when hidden or unfocused. */
 export class GameRunner {
   constructor(canvas) {
@@ -1136,7 +1164,7 @@ export class GameRunner {
     canvas.addEventListener("keydown", (e) => { if (!this.game || e.key === "Escape") return; if (keys.has(e.key)) e.preventDefault(); if (!e.repeat) this.game.keyDown(e.key); });
     canvas.addEventListener("keyup", (e) => this.game?.keyUp(e.key));
     canvas.addEventListener("blur", (e) => { if (!e.relatedTarget?.closest?.(".touch-controls")) this.game?.pause(); });
-    const point = (e, down) => { if (!this.game) return; const p = this.toLogical(e); this.game.pointer(p.x, p.y, down, e.button); };
+    const point = (e, down) => { if (!this.game) return; const p = this.toLogical(e); this.game.pointer(p.x, p.y, down, e.button); if (e.pointerType !== "mouse") this.game.drag(p.x, p.y); };
     canvas.addEventListener("pointermove", (e) => { point(e, false); this.game?.pointerDelta?.(e.movementX || 0); });
     // Games that look around with the mouse (Still Life in first or third person) lock the pointer while they play;
     // losing the lock (Esc) pauses them, and the lock is released whenever the game stops wanting it.
@@ -1179,8 +1207,14 @@ export class GameRunner {
       b.addEventListener("contextmenu", (e) => e.preventDefault());
       return b;
     };
-    const start = make("Start / Pause", () => { const g = this.game; if (!g) return; g.keyDown(g.phase === "ready" || g.phase === "over" ? "Enter" : "p"); }, null, true);
-    bar.replaceChildren(start, ...(info.touch ?? []).map(([label, key]) => make(label, () => this.game?.keyDown(key), () => this.game?.keyUp(key), label.length > 2)));
+    const group = (cls, ...list) => { const d = document.createElement("div"); d.className = cls; d.append(...list); return d; };
+    const start = make("▶ ❚❚", () => { const g = this.game; if (!g) return; g.keyDown(g.phase === "ready" || g.phase === "over" ? "Enter" : "p"); }), leave = make("‹ Games", () => { this.game?.pause(); this.onBack?.(); });
+    start.setAttribute("aria-label", "Start or pause"); leave.className = "leave";
+    const two = info.touchTwo && make("2 players", () => { const g = this.game; if (g && g.phase !== "playing" && g.phase !== "paused") g.keyDown(g.two ? "1" : "2"); });
+    // Directions under the left thumb, actions under the right ("r" moves a direction there).
+    const sides = [[], []];
+    for (const [label, key, side] of info.touch ?? []) { const b = make(label, () => this.game?.keyDown(key), () => this.game?.keyUp(key), label.length > 2); b.dataset.key = key; sides[side === "r" || !key.startsWith("Arrow") ? 1 : 0].push(b); }
+    bar.replaceChildren(group("left", ...sides[0]), group("middle", leave, start, ...(two ? [two] : [])), group("right", ...sides[1]));
   }
   stop() { cancelAnimationFrame(this.frame); this.game = null; if (document.pointerLockElement === this.canvas) document.exitPointerLock(); }
   layout() {

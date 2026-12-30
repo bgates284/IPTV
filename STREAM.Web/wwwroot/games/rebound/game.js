@@ -15,6 +15,7 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { createPads } from "../shared/pads.js";
+import { TOUCH, tallFov, touchControls } from "../shared/touch.js";
 
 const $ = (id) => document.getElementById(id);
 const rand = Math.random, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -705,11 +706,13 @@ function think(p, dt) {
 
 // ---- Step -----------------------------------------------------------------------------------------------------
 // Where player i is steering: keys (player 2 on the keyboard has the arrows) plus their controller's stick or D-pad.
+const thumb = { x: 0, y: 0 }; // the on-screen stick
 const keyDir = (i = 0) => {
   const k = i ? S.held2 : S.held, pad = S.pad[i] || {};
   let x = (k.d || k.ArrowRight ? 1 : 0) - (k.a || k.ArrowLeft ? 1 : 0), z = (k.s || k.ArrowDown ? 1 : 0) - (k.w || k.ArrowUp ? 1 : 0);
   x += (pad.right ? 1 : 0) - (pad.left ? 1 : 0) + (Math.abs(pad.lx || 0) > 0.25 ? pad.lx : 0);
   z += (pad.down ? 1 : 0) - (pad.up ? 1 : 0) + (Math.abs(pad.ly || 0) > 0.25 ? pad.ly : 0);
+  if (!i) { x += thumb.x; z += thumb.y; }
   return [clamp(x, -1, 1), clamp(z, -1, 1)];
 };
 function stepPlayer(p, dt) {
@@ -1112,6 +1115,7 @@ canvas.addEventListener("pointerdown", (e) => {
   if (!aimFrom(e.clientX, e.clientY)) return;
   if (e.pointerType !== "mouse") {
     // Touch: a press on your half moves you there; on their half it winds up (let go to throw) or catches.
+    if (TOUCH) { throwButton(0, true); return; }
     if (S.aim.z > 0) { S.touchMove = { x: S.aim.x, z: S.aim.z }; return; }
     if (me.ball) { startWind(me); S.charging = true; } else tryCatch(me);
     return;
@@ -1122,13 +1126,23 @@ canvas.addEventListener("pointerdown", (e) => {
 });
 canvas.addEventListener("pointerup", (e) => { S.touchMove = null; if (S.charging) { S.charging = false; humanRelease(); } });
 canvas.addEventListener("pointercancel", () => { S.touchMove = null; if (S.charging) { S.charging = false; humanRelease(); } });
+touchControls({
+  phase: () => S.demo ? ($("card-button").disabled ? "" : "ready") : ["playing", "countdown", "roundEnd"].includes(S.phase) ? "play" : "", pause, back: () => tell({ type: "back" }), wide: true,
+  help: [["Left thumb", "Move around your half"], ["Throw", "Hold to wind up, let go to throw at the nearest opponent"], ["Catch", "Press as the ball arrives. Holding a ball, it blocks"], ["Dodge", "Roll the way you are moving"], ["Tap a player", "Throw at them instead"]],
+  stick: (x, y) => { thumb.x = x; thumb.y = y; S.mouse = false; S.touchMove = null; },
+  buttons: [
+    { label: "Throw", at: [16, 22], size: 84, down: () => { S.mouse = false; throwButton(0, true); }, up: () => throwButton(0, false), hot: () => !!S.you?.ball },
+    { label: "Catch", at: [110, 14], size: 68, down: () => { if (S.you) tryCatch(S.you); } },
+    { label: "Dodge", at: [26, 116], size: 68, down: () => { if (S.you) { const [x, z] = keyDir(0); dodge(S.you, x || (z ? 0 : 1), z); } } }],
+});
 addEventListener("blur", () => pause());
 document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
 
+const baseFov = camera.fov;
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h, false); composer.setSize(w, h); bloom.resolution.set(w, h);
-  camera.aspect = w / h; camera.updateProjectionMatrix();
+  camera.aspect = w / h; camera.fov = tallFov(baseFov, camera.aspect, 1.15, 80); camera.updateProjectionMatrix();
 }
 addEventListener("resize", resize);
 resize();

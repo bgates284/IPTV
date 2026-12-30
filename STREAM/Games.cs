@@ -1495,6 +1495,42 @@ internal static class DeadMileTile
     }
 }
 
+// MINESWEEPER — a web page of its own (games/minesweeper, shared with STREAM.Web) shown in WebGameHost; this draws its menu tile.
+internal static class MinesweeperTile
+{
+    // '.' covered, 'F' flag, '*' mine, '0' to '8' open
+    private static readonly string[] Rows = { "..1111F.", "..1F1111", "F.211000", ".*100011", "..10001F" };
+    private static readonly Color[] Numbers = { Color.Empty, Color.FromArgb(92, 179, 255), Color.FromArgb(95, 227, 154), Color.FromArgb(255, 125, 118) };
+    public static void Preview(Graphics g, RectangleF r)
+    {
+        var state = g.Save(); g.SmoothingMode = SmoothingMode.AntiAlias; g.SetClip(r, CombineMode.Intersect);
+        using (var back = new SolidBrush(Color.FromArgb(15, 17, 26))) g.FillRectangle(back, r);
+        int n = Rows[0].Length; float c = Math.Max(r.Width / n, r.Height / Rows.Length), x0 = r.X + (r.Width - c * n) / 2, y0 = r.Y + (r.Height - c * Rows.Length) / 2;
+        using var font = new Font("Segoe UI", Math.Max(6f, c * 0.6f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var middle = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.NoClip) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        using var red = new SolidBrush(Color.FromArgb(255, 90, 82)); using var dark = new SolidBrush(Color.FromArgb(11, 13, 22)); using var spike = new Pen(dark, c * 0.07f);
+        for (int j = 0; j < Rows.Length; j++)
+            for (int i = 0; i < n; i++)
+            {
+                char k = Rows[j][i]; var box = new RectangleF(x0 + i * c + 1, y0 + j * c + 1, c - 2, c - 2); float cx = box.X + box.Width / 2, cy = box.Y + box.Height / 2, d = c * 0.34f;
+                using (var fill = new SolidBrush(k == '*' ? Color.FromArgb(255, 64, 56) : k is '.' or 'F' ? Color.FromArgb(69, 77, 114) : Color.FromArgb(23, 26, 39)))
+                using (var path = new GraphicsPath())
+                {
+                    path.AddArc(box.X, box.Y, d, d, 180, 90); path.AddArc(box.Right - d, box.Y, d, d, 270, 90); path.AddArc(box.Right - d, box.Bottom - d, d, d, 0, 90); path.AddArc(box.X, box.Bottom - d, d, d, 90, 90);
+                    path.CloseFigure(); g.FillPath(fill, path);
+                }
+                if (k is >= '1' and <= '3') { using var ink = new SolidBrush(Numbers[k - '0']); g.DrawString(k.ToString(), font, ink, box, middle); }
+                else if (k == 'F') { g.FillRectangle(Brushes.White, cx - c * 0.2f, cy - c * 0.3f, c * 0.08f, c * 0.6f); g.FillPolygon(red, new[] { new PointF(cx - c * 0.12f, cy - c * 0.32f), new PointF(cx + c * 0.3f, cy - c * 0.12f), new PointF(cx - c * 0.12f, cy + c * 0.08f) }); }
+                else if (k == '*')
+                {
+                    for (int a = 0; a < 4; a++) { float dx = MathF.Cos(a * MathF.PI / 4) * c * 0.31f, dy = MathF.Sin(a * MathF.PI / 4) * c * 0.31f; g.DrawLine(spike, cx - dx, cy - dy, cx + dx, cy + dy); }
+                    g.FillEllipse(dark, cx - c * 0.22f, cy - c * 0.22f, c * 0.44f, c * 0.44f);
+                }
+            }
+        g.Restore(state);
+    }
+}
+
 // The games menu: tiles under their sections' headings ("Consoles", "Made for STREAM"), each section starting a new row.
 // Tiles shrink to fit more across (down to a readable minimum); scroll with the wheel. Arrows + Enter, or click.
 internal sealed class GamesMenu : Control
