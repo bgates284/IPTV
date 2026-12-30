@@ -89,7 +89,7 @@ public sealed partial class MainForm
         SaveProgress(pip.Item, pip.Player, pip.PendingResume, ref pip.Kept.EndedRecorded);
         pip.Hide();
         // Stopping a network stream can take a second, so not on this thread.
-        closingPips = Task.WhenAll(closingPips, Task.Run(pip.Player.Stop).ContinueWith(_ => PostToUi(() => DisposePip(pip)), TaskScheduler.Default));
+        closingPips = Task.WhenAll(closingPips, Task.WhenAll(WatchOf(pip.Player)?.Stopping ?? Task.CompletedTask, Task.Run(pip.Player.Stop)).ContinueWith(_ => PostToUi(() => DisposePip(pip)), TaskScheduler.Default));
         if (library.Visible) { seriesBrowser.RefreshProgress(); movieBrowser.RefreshProgress(); }
     }
     private static void DisposePip(PipWindow pip) { pip.Video.MediaPlayer = null; pip.Dispose(); pip.Player.Dispose(); }
@@ -107,8 +107,8 @@ public sealed partial class MainForm
     {
         foreach (var pip in pips.ToList())
         {
-            var p = pip.Player;
-            if (p.State == VLCState.Ended) { OnPipEnded(pip); continue; } // in case VLC's event was missed
+            var p = pip.Player; WatchLive(p, pip.Item, pip.Paused);
+            if (p.State == VLCState.Ended) { OnPipEnded(pip); if (LiveNote(p) is { Length: > 0 } dropped) pip.ShowNote(dropped); continue; } // in case VLC's event was missed
             if (pip.PendingResume is long resume)
             {
                 if (p.IsPlaying && p.IsSeekable && p.Length > resume) { p.Time = resume; pip.PendingResume = null; }
@@ -118,16 +118,17 @@ public sealed partial class MainForm
             if (DateTime.UtcNow < pip.TracksUntil && p.State == VLCState.Playing)
                 ApplyTracks(p, TracksOf(p.AudioTrackDescription), TracksOf(p.SpuDescription), ref pip.Kept.TrackAttempts);
             if (DateTime.UtcNow >= pip.NextSave) { SaveProgress(pip.Item, p, pip.PendingResume, ref pip.Kept.EndedRecorded); pip.NextSave = DateTime.UtcNow.AddSeconds(10); }
-            pip.ShowNote(p.State == VLCState.Error ? "Playback failed" : p.State == VLCState.Opening ? "Connecting…" : "");
+            pip.ShowNote(LiveNote(p) is { Length: > 0 } note ? note : p.State == VLCState.Error ? "Playback failed" : p.State == VLCState.Opening ? "Connecting…" : "");
         }
     }
+    private string LiveNote(MediaPlayer p) => WatchOf(p) switch { { Reconnecting: true } => "Reconnecting…", { GaveUp: true } => "Channel dropped", _ => "" };
     // An episode goes on to the next one in the same small window; a film, or the last episode, closes it.
     private void OnPipEnded(PipWindow pip)
     {
         if (pip.EndHandled || !pips.Contains(pip) || pip.Player.State != VLCState.Ended) return;
         pip.EndHandled = true;
         SaveProgress(pip.Item, pip.Player, pip.PendingResume, ref pip.Kept.EndedRecorded);
-        if (pip.Item.Kind is not ("Movies" or "Series")) { pip.ShowNote("Ended"); return; }
+        if (pip.Item.Kind is not ("Movies" or "Series")) { if (LiveNote(pip.Player).Length == 0) pip.ShowNote("Ended"); return; }
         if (NextEpisode(pip.Item).Next is not { } next) { ClosePip(pip); return; }
         pip.Player.Stop(); pip.ShowItem(next);
         pip.Kept.EndedRecorded = pip.EndHandled = false; pip.PendingResume = null; pip.Kept.TrackAttempts = 0;

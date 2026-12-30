@@ -383,7 +383,40 @@ Equal(TrackChoice.Find(tracks, "Commentary - [Spanish]"), 3, "Same language");
 Equal(TrackChoice.Find(tracks, "English (2)"), 4, "Numbered name");
 Equal(TrackChoice.Find(tracks, "French"), null, "No match leaves the stream's choice");
 Equal(TrackChoice.Find(tracks, ""), null, "Nothing remembered");
-Console.WriteLine($"Passed {checks} playlist/series/metadata/resume/sort/language checks.");
+// A live channel that drops: when it is connected again. `Run` plays `seconds` seconds, one check a second, and lists when a reconnect was asked for.
+{
+    var clock = new DateTime(2026, 1, 1); long pictures = 0, sound = 0;
+    List<int> Run(LiveWatch w, int seconds, LiveWatch.Status status, bool picture, bool heard, bool paused = false, List<LiveWatch.Step>? steps = null)
+    {
+        var at = new List<int>();
+        for (int i = 1; i <= seconds; i++)
+        {
+            clock = clock.AddSeconds(1); if (picture) pictures += 25; if (heard) sound += 40;
+            var step = w.Check(clock, status, pictures, sound, paused); steps?.Add(step);
+            if (step == LiveWatch.Step.Reconnect) { at.Add(i); pictures = sound = 0; }
+        }
+        return at;
+    }
+    const LiveWatch.Status On = LiveWatch.Status.Running, Off = LiveWatch.Status.Dropped, Opening = LiveWatch.Status.Opening, Held = LiveWatch.Status.Paused;
+    LiveWatch Playing() { pictures = sound = 0; var w = new LiveWatch(); Equal(Run(w, 60, On, true, true).Count, 0, "A playing channel is left alone"); return w; }
+    Equal(Run(new LiveWatch(), 60, Off, false, false).Count, 0, "A channel that never started is not retried");
+    var live = Playing();
+    Equal(string.Join(",", Run(live, 40, Off, false, false)), "1,4,9,18,34", "Reconnects at once, then with growing waits");
+    Equal(live.Reconnecting, true, "Says it is reconnecting"); Run(live, 2, On, true, true); Equal(live.Reconnecting, false, "Playing again ends it");
+    Run(live, 40, On, true, true); Equal(Run(live, 1, Off, false, false).Count, 1, "After it settles, the next drop is tried at once again");
+    live = Playing(); Equal(string.Join(",", Run(live, 14, On, false, false)), "13", "A frozen channel is connected again");
+    live = Playing(); Equal(Run(live, 10, Opening, false, false).Count, 0, "A short stall is left to recover"); Equal(Run(live, 30, On, true, true).Count, 0, "and it does");
+    live = Playing(); Run(live, 1, Off, false, false); Equal(string.Join(",", Run(live, 25, Opening, false, false)), "23", "A reconnect that hangs is tried again");
+    live = Playing(); Equal(Run(live, 600, Held, false, false, paused: true).Count, 0, "A paused channel is left alone"); Equal(Run(live, 60, Off, false, false).Count, 0, "also when it ends while paused");
+    live = Playing(); Equal(Run(live, 280, On, false, true).Count, 1, "Sound without a picture is only tried now and then");
+    pictures = sound = 0; live = new LiveWatch(); Equal(Run(live, 60, On, false, true).Count, 0, "Radio plays on sound alone"); Equal(Run(live, 14, On, false, false).Count, 1, "and reconnects when it goes silent");
+    live = Playing(); var steps = new List<LiveWatch.Step>(); int tries = Run(live, 600, Off, false, false, steps: steps).Count;
+    Equal(tries, LiveWatch.MostTries, "Gives up after enough tries"); Equal(steps.Count(s => s == LiveWatch.Step.GiveUp), 1, "Gives up once"); Equal(live.GaveUp && !live.Reconnecting, true, "Says it gave up");
+    Run(live, 3, On, true, true); Equal(live.GaveUp, false, "Play starts it over"); Equal(Run(live, 1, Off, false, false).Count, 1, "and it is watched again");
+    Equal(LiveWatch.Watches("Live TV", "https://a.example/live.m3u8?x=1.mp4"), true, "Watches channels"); Equal(LiveWatch.Watches("Live TV", "https://a.example/show.MP4?token=1"), false, "Not a recording among them");
+    Equal(LiveWatch.Watches("Radio", "https://a.example/stream.mp3"), true, "Watches stations"); Equal(LiveWatch.Watches("Movies", "https://a.example/film.m3u8"), false, "Not films");
+}
+Console.WriteLine($"Passed {checks} playlist/series/metadata/resume/sort/language/reconnect checks.");
 
 internal sealed class MetadataHandler(string json) : HttpMessageHandler
 {

@@ -2,7 +2,7 @@
 // favorites, playback, resume, Radio, News, YouTube and Games.
 import * as catalog from "./catalog.js";
 import { CardGrid, DEFAULT_EMPTY, Picker } from "./grid.js";
-import { Player } from "./player.js";
+import { Player, isLiveItem } from "./player.js";
 import { PipPanel, moveVideo } from "./pip.js";
 import { STYLES, STYLE_NAMES, Visualizer } from "./visualizer.js";
 import { Details } from "./details.js";
@@ -424,7 +424,7 @@ function startPlayback(item, resumeMs) {
   player.server = server;
   // Visuals need the sound routed through Web Audio, which a browser only starts on a click: this is one.
   player.visuals = isRadio && settings.visuals !== "off"; if (player.visuals) visuals.ensureAudio();
-  player.play(item.url, { radio: isRadio, startAtMs: resumeMs });
+  player.play(item.url, { radio: isRadio, startAtMs: resumeMs, live: isLiveItem(item) });
   updatePlaybackUI();
 }
 /** The player page for something that starts, or comes back from a small window. */
@@ -507,12 +507,12 @@ function updatePlaybackUI() {
   if (current.trailer) { pause.disabled = $("skip-back").disabled = $("skip-forward").disabled = false; pause.textContent = current.playing ? "Ⅱ  Pause" : "▶  Play"; seek.disabled = true; timing.textContent = "Trailer"; message.hidden = true; return; }
   if (current.kind === "YouTube") { pause.disabled = seek.disabled = true; timing.textContent = "YouTube"; message.hidden = true; return; }
   pause.disabled = false;
-  pause.textContent = player.playing ? "Ⅱ  Pause" : "▶  Play";
+  pause.textContent = player.playing || player.reconnecting ? "Ⅱ  Pause" : "▶  Play";
   seek.disabled = !player.seekable;
   if (!seek.matches(":active") && player.seekable) seek.value = Math.round(player.video.currentTime / player.video.duration * 1000) || 0;
   timing.textContent = player.state === "error" ? "Playback failed" : !player.live ? `${catalog.formatTime(player.timeMs, true)} / ${catalog.formatTime(player.durationMs, true)}`
-    : player.state === "connecting" || player.video.readyState < 2 && player.state !== "paused" ? "Connecting…" : "● LIVE";
-  const text = player.state === "error" ? player.message + (pips.length ? " Your provider may not allow this many streams at once; close a popped-out one and try again." : "") : player.state === "connecting" ? "Connecting…" : player.state === "paused" && player.message ? player.message : "";
+    : player.state === "connecting" || player.video.readyState < 2 && player.state !== "paused" ? player.reconnecting ? "Reconnecting…" : "Connecting…" : "● LIVE";
+  const text = player.state === "error" ? player.message + (pips.length && !player.wasUp ? " Your provider may not allow this many streams at once; close a popped-out one and try again." : "") : player.state === "connecting" ? player.reconnecting ? "The channel dropped. Reconnecting…" : "Connecting…" : player.state === "paused" && player.message ? player.message : "";
   message.textContent = text; message.hidden = !text;
   $("radio-art").classList.toggle("paused", !player.playing);
 }
@@ -596,7 +596,7 @@ function popOut(at = null) {
   const pip = new PipPanel(item, p, 100, { onBack: bringBack, onClose: closePip, art: radio ? stationArt(item) : null });
   pip.recorded = endedRecorded; if (at) pip.putAt(at); else pip.putBeside(pips);
   pips.push(pip);
-  if (again) p.play(item.url, { radio: true });
+  if (again) p.play(item.url, { radio: true, live: true });
   if (!at) { showLibrary(); toast("Popped out. Choose something else to play, or a game."); }
 }
 function stationArt(station) {
