@@ -85,7 +85,7 @@ fun LightCard(light: Light, expanded: Boolean, onToggle: () -> Unit, actions: Ho
             Title(
                 light.name,
                 when {
-                    !light.reachable -> "Not answering. Is it switched off at the wall?"
+                    !light.reachable -> if (light.brand == "GE") "Not in Bluetooth range, or switched off" else "Not answering. Is it switched off at the wall?"
                     !light.on -> "Off"
                     light.brightness != null -> "${light.brightness}%"
                     else -> "On"
@@ -124,7 +124,7 @@ fun LightCard(light: Light, expanded: Boolean, onToggle: () -> Unit, actions: Ho
                         Alignment.Center,
                     ) { Box(Modifier.size(28.dp).clip(CircleShape).background(hs.toColor())) }
                 }
-                Footer("${light.brand} · ${light.host}", onRename)
+                Footer(if (light.brand == "GE") "GE · Bluetooth" else "${light.brand} · ${light.host}", onRename)
             }
         }
     }

@@ -12,6 +12,7 @@ import app.homeremote.cast.Media
 import app.homeremote.lights.Hs
 import app.homeremote.lights.Light
 import app.homeremote.lights.LightChange
+import app.homeremote.mesh.Nearby
 import app.homeremote.ui.HomeScreen
 import app.homeremote.ui.HomeTheme
 import app.homeremote.ui.asLink
@@ -45,6 +46,10 @@ class ScreenTest {
         override fun allLights(on: Boolean) { asked += "all $on" }
         override fun rename(id: String, name: String) { asked += "rename $id $name" }
         override fun pairHue(host: String) { asked += "pair $host" }
+        override fun findGe() { asked += "findGe" }
+        override fun pairGe() { asked += "pairGe" }
+        override fun sendGeCode(email: String) { asked += "code $email" }
+        override fun signInGe(email: String, password: String, code: String) { asked += "signIn" }
         override fun messageShown() = Unit
         override val lastLink = ""
     }
@@ -118,6 +123,14 @@ class ScreenTest {
         shoot("empty")
         compose.onNodeWithText("Show my network").performClick()
         compose.onNodeWithText("On your network").assertExists()
+    }
+
+    @Test fun geBulbs() {
+        show(HomeState(searched = true, ge = GeState(nearby = listOf(Nearby("telink_mesh1", -50, true), Nearby("a1b2c3", -60, true), Nearby("Watch", -70, false)))))
+        compose.onNodeWithText("Set up GE bulbs").performClick()
+        shoot("ge")
+        compose.onNodeWithText("Pair with this app").performClick()
+        assertEquals(listOf("pairGe"), asked)
     }
 
     @Test fun bridge() {

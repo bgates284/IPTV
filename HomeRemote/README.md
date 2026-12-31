@@ -1,6 +1,6 @@
 # Home Remote
 
-An Android app (8.0 or later) for the speakers, Chromecasts and lights on your Wi-Fi, without the Google Home app. It talks to the devices directly: no account, no cloud, no Google services. What it remembers (names, a Hue key, the last link) stays on the phone.
+An Android app (8.0 or later) for the speakers, Chromecasts and lights on your Wi-Fi, without the Google Home app. It talks to the devices directly: no Google account, cloud or Google services. What it remembers (names, a Hue key, the last link) stays on the phone.
 
 ## What it controls
 
@@ -14,6 +14,9 @@ An Android app (8.0 or later) for the speakers, Chromecasts and lights on your W
 | LIFX | Nothing |
 | TP-Link Kasa | Nothing for older firmware. Tapo, and Kasa on newer firmware, don't work |
 | Govee | "LAN Control" on in the Govee app, for models that have it |
+| GE / C by GE (Bluetooth) | Set up in the app, by signing in once to the GE Cync account the bulbs are in, or by resetting them and pairing them with this app (which takes them out of Google Home). Works within Bluetooth range |
+
+GE support is written from the known Telink mesh protocol and hasn't been checked against a real bulb yet. The code is in `mesh`; the bulbs' keys stay on the phone.
 
 The magnifying glass lists the smart devices that announce themselves, to help work out what an unsupported light is.
 

@@ -2,6 +2,7 @@ package app.homeremote
 
 import android.content.Context
 import app.homeremote.cast.CastDevice
+import app.homeremote.mesh.Mesh
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,6 +14,24 @@ class Saved(context: Context) {
     var names by map("names")
     /** Hue bridge address to the key it gave us. */
     var hueKeys by map("hue")
+    /** Keys and bulbs of GE Bluetooth meshes. */
+    var meshes: List<Mesh>
+        get() {
+            val list = JSONArray(prefs.getString("meshes", "[]"))
+            return (0 until list.length()).map { i ->
+                val o = list.getJSONObject(i)
+                val names = o.getJSONObject("bulbs")
+                Mesh(o.getString("name"), o.getString("password"), names.keys().asSequence().associate { it.toInt() to names.getString(it) })
+            }
+        }
+        set(value) {
+            val list = JSONArray()
+            for (m in value) list.put(
+                JSONObject().put("name", m.name).put("password", m.password)
+                    .put("bulbs", JSONObject(m.names.mapKeys { it.key.toString() })),
+            )
+            prefs.edit().putString("meshes", list.toString()).apply()
+        }
     /** The last player link, to save typing it again. */
     var link: String
         get() = prefs.getString("link", "").orEmpty()

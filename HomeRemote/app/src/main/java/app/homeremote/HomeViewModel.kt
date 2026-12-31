@@ -14,6 +14,9 @@ import app.homeremote.lights.Light
 import app.homeremote.lights.LightChange
 import app.homeremote.lights.LightDriver
 import app.homeremote.lights.Wiz
+import app.homeremote.mesh.GeAccount
+import app.homeremote.mesh.GeBulbs
+import app.homeremote.mesh.Nearby
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -27,6 +30,14 @@ import java.io.IOException
 
 data class Speaker(val device: CastDevice, val name: String, val state: CastState)
 
+/** Where setting up GE Bluetooth bulbs has got to. */
+data class GeState(
+    val busy: String? = null,
+    val nearby: List<Nearby>? = null,
+    val result: String? = null,
+    val codeSent: Boolean = false,
+)
+
 data class HomeState(
     val speakers: List<Speaker> = emptyList(),
     val lights: List<Light> = emptyList(),
@@ -36,6 +47,7 @@ data class HomeState(
     /** False until the first search has had time to turn things up. */
     val searched: Boolean = false,
     val message: String? = null,
+    val ge: GeState = GeState(),
 )
 
 /** Everything the screen can ask for. */
@@ -52,6 +64,10 @@ interface HomeActions {
     fun allLights(on: Boolean)
     fun rename(id: String, name: String)
     fun pairHue(host: String)
+    fun findGe()
+    fun pairGe()
+    fun sendGeCode(email: String)
+    fun signInGe(email: String, password: String, code: String)
     fun messageShown()
     val lastLink: String
 }
@@ -62,7 +78,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app), HomeActions {
     val state: StateFlow<HomeState> = _state
 
     private val hue = Hue { saved.hueKeys }
-    private val drivers: List<LightDriver> = listOf(hue, Wiz(), Lifx(), Kasa(), Govee())
+    private val ge = GeBulbs(app, { saved.meshes }, { saved.meshes = it })
+    private val account = GeAccount()
+    private val drivers: List<LightDriver> = listOf(hue, Wiz(), Lifx(), Kasa(), Govee(), ge)
     private val bridges = saved.hueKeys.keys.toMutableSet()
 
     private class Connection(val client: CastClient, val job: Job)
@@ -98,6 +116,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app), HomeActions {
         running?.cancel()
         running = null
         connections.clear()
+        drivers.forEach { it.close() }
     }
 
     private fun found(scope: CoroutineScope, f: Found) {
@@ -247,6 +266,51 @@ class HomeViewModel(app: Application) : AndroidViewModel(app), HomeActions {
             saved.hueKeys += host to Hue.pair(host)
             _state.update { it.copy(unpaired = it.unpaired - host) }
             poll(hue)
+        }
+    }
+
+    /** Runs one step of the GE setup, with what it's doing and how it ended shown on that screen. */
+    private fun geStep(doing: String, step: suspend () -> Unit) {
+        if (_state.value.ge.busy != null) return
+        geShow { it.copy(busy = doing, result = null) }
+        viewModelScope.launch {
+            try {
+                step()
+            } catch (e: IOException) {
+                geShow { it.copy(result = e.message ?: "That didn't work") }
+            } finally {
+                geShow { it.copy(busy = null) }
+            }
+        }
+    }
+
+    private fun geShow(change: (GeState) -> GeState) = _state.update { it.copy(ge = change(it.ge)) }
+
+    override fun findGe() = geStep("Looking for bulbs…") {
+        val found = ge.nearby(8000)
+        geShow { it.copy(nearby = found) }
+    }
+
+    override fun pairGe() = geStep("Pairing…") {
+        val paired = ge.pairNew { text -> geShow { it.copy(busy = text) } }
+        geShow {
+            it.copy(nearby = null, result = if (paired == 0) "No bulbs to pair were in range." else "Paired $paired. They'll be on the main screen in a few seconds.")
+        }
+    }
+
+    override fun sendGeCode(email: String) = geStep("Asking GE for a code…") {
+        account.sendCode(email)
+        geShow { it.copy(codeSent = true, result = "GE has emailed you a code.") }
+    }
+
+    override fun signInGe(email: String, password: String, code: String) = geStep("Signing in…") {
+        val meshes = account.meshes(email, password, code)
+        val names = meshes.map { it.name }
+        saved.meshes = saved.meshes.filterNot { it.name in names } + meshes
+        val bulbs = meshes.sumOf { it.names.size }
+        geShow {
+            it.copy(codeSent = false, result = if (bulbs == 0) "Signed in, but that account has no bulbs. They were probably set up in Google Home instead, so they need a reset."
+            else "Found $bulbs in your account. They'll be on the main screen in a few seconds.")
         }
     }
 

@@ -51,6 +51,7 @@ import app.homeremote.SERVICES
 @Composable
 fun HomeScreen(state: HomeState, actions: HomeActions) {
     var showNetwork by rememberSaveable { mutableStateOf(false) }
+    var showGe by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -58,19 +59,20 @@ fun HomeScreen(state: HomeState, actions: HomeActions) {
             actions.messageShown()
         }
     }
-    BackHandler(showNetwork) { showNetwork = false }
+    val back = { if (showGe) showGe = false else showNetwork = false }
+    BackHandler(showNetwork || showGe, back)
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (showNetwork) "On your network" else "Home", fontWeight = FontWeight.SemiBold) },
+                title = { Text(if (showGe) "GE bulbs" else if (showNetwork) "On your network" else "Home", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
-                    if (showNetwork) IconButton({ showNetwork = false }) {
+                    if (showNetwork || showGe) IconButton(back) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
                     }
                 },
                 actions = {
-                    if (!showNetwork) IconButton({ showNetwork = true }) {
+                    if (!showNetwork && !showGe) IconButton({ showNetwork = true }) {
                         Icon(Icons.Rounded.Search, "What's on your network")
                     }
                 },
@@ -78,12 +80,16 @@ fun HomeScreen(state: HomeState, actions: HomeActions) {
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        if (showNetwork) Network(state, padding) else Devices(state, actions, padding) { showNetwork = true }
+        when {
+            showGe -> GeSetup(state.ge, actions, padding)
+            showNetwork -> Network(state, padding) { showGe = true }
+            else -> Devices(state, actions, padding, { showNetwork = true }) { showGe = true }
+        }
     }
 }
 
 @Composable
-private fun Devices(state: HomeState, actions: HomeActions, padding: PaddingValues, onNetwork: () -> Unit) {
+private fun Devices(state: HomeState, actions: HomeActions, padding: PaddingValues, onNetwork: () -> Unit, onGe: () -> Unit) {
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     fun toggle(id: String) { expanded = if (expanded == id) null else id }
@@ -111,8 +117,11 @@ private fun Devices(state: HomeState, actions: HomeActions, padding: PaddingValu
         }
         if (state.lights.isEmpty() && state.unpaired.isEmpty()) item("no-lights") {
             if (!state.searched) Searching("Looking for lights…")
-            else Note("No lights this app can control yet. See what's on your network to find out what they are.") {
-                TextButton(onNetwork) { Text("Show my network") }
+            else Note("No lights found on your Wi-Fi. GE and C by GE bulbs use Bluetooth and are set up here. For others, see what's on your network.") {
+                Row {
+                    Button(onGe) { Text("Set up GE bulbs") }
+                    TextButton(onNetwork) { Text("Show my network") }
+                }
             }
         }
 
@@ -175,7 +184,7 @@ fun TextDialog(title: String, label: String, initial: String, confirm: String, o
 
 /** Everything that announced itself: for working out what a light the app can't control is. */
 @Composable
-private fun Network(state: HomeState, padding: PaddingValues) = LazyColumn(
+private fun Network(state: HomeState, padding: PaddingValues, onGe: () -> Unit) = LazyColumn(
     Modifier.padding(padding),
     contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -187,6 +196,7 @@ private fun Network(state: HomeState, padding: PaddingValues) = LazyColumn(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    item { TextButton(onGe) { Text("Set up GE Bluetooth bulbs") } }
     items(state.lights, { it.id }) { Entry(it.name, "${it.brand} light", it.host, null) }
     items(state.found.sortedBy { SERVICES.keys.indexOf(it.type) }, { it.type + it.name }) { f: Found ->
         Entry(f.details["fn"] ?: f.name, SERVICES[f.type] ?: f.type, f.host, f.details["md"])

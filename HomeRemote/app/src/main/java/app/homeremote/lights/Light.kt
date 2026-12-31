@@ -36,6 +36,9 @@ interface LightDriver {
     /** Finds lights, and reads their state; [known] are hosts to ask directly as well as broadcasting. */
     suspend fun scan(known: Set<String>): List<Light>
     suspend fun change(light: Light, change: LightChange)
+
+    /** Lets go of any connection when the app leaves the screen. */
+    fun close() = Unit
 }
 
 /** Full-brightness RGB; brightness travels separately in the protocols that take RGB. */

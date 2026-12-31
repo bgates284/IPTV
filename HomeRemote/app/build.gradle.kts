@@ -13,8 +13,8 @@ android {
         minSdk = 26
         // Staying on 35 keeps plain local-network access; later targets put it behind a permission.
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
