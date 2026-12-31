@@ -46,6 +46,7 @@ class ScreenTest {
         override fun allLights(on: Boolean) { asked += "all $on" }
         override fun rename(id: String, name: String) { asked += "rename $id $name" }
         override fun pairHue(host: String) { asked += "pair $host" }
+        override fun connectGoogle() { asked += "google" }
         override fun findGe() { asked += "findGe" }
         override fun pairGe() { asked += "pairGe" }
         override fun sendGeCode(email: String) { asked += "code $email" }
@@ -121,13 +122,16 @@ class ScreenTest {
     @Test fun nothingFound() {
         show(HomeState(searched = true))
         shoot("empty")
-        compose.onNodeWithText("Show my network").performClick()
+        compose.onNodeWithText("Connect Google Home").performClick()
+        assertEquals(listOf("google"), asked)
+        compose.onNodeWithContentDescription("What's on your network").performClick()
         compose.onNodeWithText("On your network").assertExists()
     }
 
     @Test fun geBulbs() {
         show(HomeState(searched = true, ge = GeState(nearby = listOf(Nearby("telink_mesh1", -50, true), Nearby("a1b2c3", -60, true), Nearby("Watch", -70, false)))))
-        compose.onNodeWithText("Set up GE bulbs").performClick()
+        compose.onNodeWithContentDescription("What's on your network").performClick()
+        compose.onNodeWithText("Control GE bulbs over Bluetooth instead").performClick()
         shoot("ge")
         compose.onNodeWithText("Pair with this app").performClick()
         assertEquals(listOf("pairGe"), asked)

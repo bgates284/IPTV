@@ -1,6 +1,6 @@
 # Home Remote
 
-An Android app (8.0 or later) for the speakers, Chromecasts and lights on your Wi-Fi, without the Google Home app. It talks to the devices directly: no Google account, cloud or Google services. What it remembers (names, a Hue key, the last link) stays on the phone.
+An Android app (8.0 or later) for the speakers, Chromecasts and lights on your Wi-Fi, without the Google Home app. It talks to the devices directly: no account or cloud, except for lights you choose to add through Google Home. What it remembers (names, a Hue key, the last link) stays on the phone.
 
 ## What it controls
 
@@ -14,7 +14,8 @@ An Android app (8.0 or later) for the speakers, Chromecasts and lights on your W
 | LIFX | Nothing |
 | TP-Link Kasa | Nothing for older firmware. Tapo, and Kasa on newer firmware, don't work |
 | Govee | "LAN Control" on in the Govee app, for models that have it |
-| GE / C by GE (Bluetooth) | Set up in the app, by signing in once to the GE Cync account the bulbs are in, or by resetting them and pairing them with this app (which takes them out of Google Home). Works within Bluetooth range |
+| Anything in Google Home, such as GE / C by GE "Made for Google" bulbs | Tap Connect Google Home and share your home. Needs the internet, and the app registered with Google (below) |
+| GE / C by GE, directly over Bluetooth | Set up in the app, by signing in once to the GE Cync account the bulbs are in, or by resetting them and pairing them with this app (which takes them out of Google Home). Works within Bluetooth range |
 
 GE support is written from the known Telink mesh protocol and hasn't been checked against a real bulb yet. The code is in `mesh`; the bulbs' keys stay on the phone.
 
@@ -23,6 +24,10 @@ The magnifying glass lists the smart devices that announce themselves, to help w
 It can't talk to the Google Assistant, run Google Home routines, or set up new devices.
 
 ## Build
+
+Google's Home APIs SDK isn't on a public Maven server and isn't in this repository. Download `home.android.sdk_1_12_0.zip` from [Google](https://developers.home.google.com/apis/android/sdk) and unzip it into `google-home-sdk`, so that there is a `google-home-sdk/com` folder.
+
+Google recognises the app by its package name (`app.homeremote`) and the SHA-1 of the key it is signed with. Both go into an Android OAuth client in a Google Cloud project, with the home's owner as a test user. Build with another key and that needs registering too.
 
 Needs JDK 17 or later and the Android SDK (`ANDROID_HOME`, platform 35), or open this folder in Android Studio.
 

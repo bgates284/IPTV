@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import app.homeremote.cast.CastClient
 import app.homeremote.cast.CastDevice
 import app.homeremote.cast.CastState
+import androidx.activity.ComponentActivity
+import app.homeremote.lights.GoogleHome
 import app.homeremote.lights.Govee
 import app.homeremote.lights.Hue
 import app.homeremote.lights.Kasa
@@ -38,6 +40,14 @@ data class GeState(
     val codeSent: Boolean = false,
 )
 
+/** The link to Google Home, for lights only it can reach. */
+data class GoogleState(
+    /** Null until Google has said. */
+    val connected: Boolean? = null,
+    val problem: String? = null,
+    val devices: List<GoogleHome.Shared> = emptyList(),
+)
+
 data class HomeState(
     val speakers: List<Speaker> = emptyList(),
     val lights: List<Light> = emptyList(),
@@ -48,6 +58,7 @@ data class HomeState(
     val searched: Boolean = false,
     val message: String? = null,
     val ge: GeState = GeState(),
+    val google: GoogleState = GoogleState(),
 )
 
 /** Everything the screen can ask for. */
@@ -64,6 +75,7 @@ interface HomeActions {
     fun allLights(on: Boolean)
     fun rename(id: String, name: String)
     fun pairHue(host: String)
+    fun connectGoogle()
     fun findGe()
     fun pairGe()
     fun sendGeCode(email: String)
@@ -79,8 +91,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app), HomeActions {
 
     private val hue = Hue { saved.hueKeys }
     private val ge = GeBulbs(app, { saved.meshes }, { saved.meshes = it })
+    private val google = GoogleHome(app)
     private val account = GeAccount()
-    private val drivers: List<LightDriver> = listOf(hue, Wiz(), Lifx(), Kasa(), Govee(), ge)
+    private val drivers: List<LightDriver> = listOf(hue, Wiz(), Lifx(), Kasa(), Govee(), ge, google)
     private val bridges = saved.hueKeys.keys.toMutableSet()
 
     private class Connection(val client: CastClient, val job: Job)
@@ -105,6 +118,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app), HomeActions {
                     delay(5000)
                 }
             }
+            launch { google.shared.collect { all -> _state.update { it.copy(google = it.google.copy(devices = all)) } } }
+            launch { google.problem.collect { why -> _state.update { it.copy(google = it.google.copy(problem = why)) } } }
+            launch { checkGoogle() }
             launch {
                 delay(6000)
                 _state.update { it.copy(searched = true) }
@@ -285,6 +301,22 @@ class HomeViewModel(app: Application) : AndroidViewModel(app), HomeActions {
     }
 
     private fun geShow(change: (GeState) -> GeState) = _state.update { it.copy(ge = change(it.ge)) }
+
+    fun attach(activity: ComponentActivity) = google.attach(activity)
+
+    private suspend fun checkGoogle() {
+        val connected = google.connected()
+        _state.update { it.copy(google = it.google.copy(connected = connected)) }
+    }
+
+    override fun connectGoogle() {
+        attempt {
+            if (google.connect()) {
+                checkGoogle()
+                poll(google)
+            }
+        }
+    }
 
     override fun findGe() = geStep("Looking for bulbs…") {
         val found = ge.nearby(8000)

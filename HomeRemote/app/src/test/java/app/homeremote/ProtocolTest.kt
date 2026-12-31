@@ -70,6 +70,12 @@ class ProtocolTest {
         for (h in 0..355 step 5) assertEquals(h.toDouble(), Hs(h, 100).toRgb().let { (r, g, b) -> rgbToHs(r, g, b).hue }.toDouble(), 1.0)
     }
 
+    @Test fun redInXy() {
+        val (x, y) = Hs(0, 100).toXy() // sRGB's red is 0.64, 0.33
+        assertEquals(0.64, x / 65536.0, 0.001)
+        assertEquals(0.33, y / 65536.0, 0.001)
+    }
+
     @Test fun changes() {
         val light = Light("a", "WiZ", "a", "h", false, 40, 2700, 2200..6500, null, true)
         assertEquals(light.copy(on = true, brightness = 80), LightChange(brightness = 80).applyTo(light))

@@ -124,7 +124,7 @@ fun LightCard(light: Light, expanded: Boolean, onToggle: () -> Unit, actions: Ho
                         Alignment.Center,
                     ) { Box(Modifier.size(28.dp).clip(CircleShape).background(hs.toColor())) }
                 }
-                Footer(if (light.brand == "GE") "GE · Bluetooth" else "${light.brand} · ${light.host}", onRename)
+                Footer(if (light.brand == "GE") "GE · Bluetooth" else listOf(light.brand, light.host).filter { it.isNotEmpty() }.joinToString(" · "), onRename)
             }
         }
     }

@@ -83,13 +83,13 @@ fun HomeScreen(state: HomeState, actions: HomeActions) {
         when {
             showGe -> GeSetup(state.ge, actions, padding)
             showNetwork -> Network(state, padding) { showGe = true }
-            else -> Devices(state, actions, padding, { showNetwork = true }) { showGe = true }
+            else -> Devices(state, actions, padding) { showNetwork = true }
         }
     }
 }
 
 @Composable
-private fun Devices(state: HomeState, actions: HomeActions, padding: PaddingValues, onNetwork: () -> Unit, onGe: () -> Unit) {
+private fun Devices(state: HomeState, actions: HomeActions, padding: PaddingValues, onNetwork: () -> Unit) {
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     fun toggle(id: String) { expanded = if (expanded == id) null else id }
@@ -115,13 +115,19 @@ private fun Devices(state: HomeState, actions: HomeActions, padding: PaddingValu
         items(state.lights, { it.id }) { light ->
             LightCard(light, expanded == light.id, { toggle(light.id) }, actions) { renaming = light.id to light.name }
         }
-        if (state.lights.isEmpty() && state.unpaired.isEmpty()) item("no-lights") {
-            if (!state.searched) Searching("Looking for lights…")
-            else Note("No lights found on your Wi-Fi. GE and C by GE bulbs use Bluetooth and are set up here. For others, see what's on your network.") {
-                Row {
-                    Button(onGe) { Text("Set up GE bulbs") }
-                    TextButton(onNetwork) { Text("Show my network") }
-                }
+        if (state.searched && state.google.connected != true) item("google") {
+            Note(
+                "Lights set up in Google Home, such as GE bulbs, can be added through Google. Choose your home when asked." +
+                    state.google.problem?.let { "\n\nGoogle says: $it" }.orEmpty(),
+            ) { Button(actions::connectGoogle) { Text("Connect Google Home") } }
+        }
+        if (state.lights.isEmpty() && state.unpaired.isEmpty()) {
+            if (!state.searched) item("searching") { Searching("Looking for lights…") }
+            else if (state.google.connected == true) item("no-lights") {
+                Note(
+                    "Connected to Google Home, but no lights have come through yet." +
+                        state.google.problem?.let { "\n\nGoogle says: $it" }.orEmpty(),
+                ) { TextButton(onNetwork) { Text("Show what was found") } }
             }
         }
 
@@ -196,8 +202,11 @@ private fun Network(state: HomeState, padding: PaddingValues, onGe: () -> Unit) 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    item { TextButton(onGe) { Text("Set up GE Bluetooth bulbs") } }
-    items(state.lights, { it.id }) { Entry(it.name, "${it.brand} light", it.host, null) }
+    item { TextButton(onGe) { Text("Control GE bulbs over Bluetooth instead") } }
+    items(state.google.devices) { d ->
+        Entry(d.name, "Google Home", if (d.online) "online" else "offline", if (d.isLight) "light" else "not a light")
+    }
+    items(state.lights.filter { it.brand != "Google Home" }, { it.id }) { Entry(it.name, "${it.brand} light", it.host, null) }
     items(state.found.sortedBy { SERVICES.keys.indexOf(it.type) }, { it.type + it.name }) { f: Found ->
         Entry(f.details["fn"] ?: f.name, SERVICES[f.type] ?: f.type, f.host, f.details["md"])
     }

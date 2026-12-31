@@ -105,8 +105,8 @@ class CastClientTest {
         assertEquals("Spotify", playing.app)
         assertEquals(0.4f, playing.volume)
         assertEquals("Song", playing.media!!.title)
-        assertEquals("Band", playing.media!!.subtitle)
-        assertTrue(playing.media!!.run { this.playing && canPause && canSeek && canNext && canPrevious && positionNow() >= 12.5 })
+        assertEquals("Band", playing.media.subtitle)
+        assertTrue(playing.media.run { this.playing && canPause && canSeek && canNext && canPrevious && positionNow() >= 12.5 })
         assertTrue(fake.received.any { (to, json) -> to == "t-Spotify" && json.getString("type") == "CONNECT" })
 
         client.setVolume(0.29f)
